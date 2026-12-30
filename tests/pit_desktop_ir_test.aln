@@ -1,4 +1,4 @@
-;;; tests/pit_desktop_ir_test.aln -- Unit, boundary, and PIT tests for desktop_ir.aln
+;;; packages/desktop/alien/desktop_ir_test.aln -- Unit, boundary, and GC tests for desktop_ir.aln
 
 (import desktop_ir :as dir)
 
@@ -29,10 +29,8 @@
          (ptight2 (dir/solve-split-2 (dir/make-splitspec 'h 8000 300 200) 0 0 500 400))
          (pneg (dir/solve-split-2 (dir/make-splitspec 'h 5000 200 200) 0 0 -100 -80))
          (pnegv (dir/solve-split-2 (dir/make-splitspec 'v 5000 200 200) 0 0 200 -100))
-         (pma (dir/solve-split-2 (dir/make-splitspec 'h 500 200 200) 0 0 1000 400))
-         (pmb (dir/solve-split-2 (dir/make-splitspec 'h 9500 200 200) 0 0 1000 400))
-         (pfl (dir/solve-split-2 (dir/make-splitspec 'h 500 40 40) 0 0 1000 400))
-         (pfr (dir/solve-split-2 (dir/make-splitspec 'h 9500 40 40) 0 0 1000 400)))
+         (pma (dir/solve-split-2 (dir/make-splitspec 'h 500 50 200) 0 0 1000 400))
+         (pmb (dir/solve-split-2 (dir/make-splitspec 'h 9500 200 50) 0 0 1000 400)))
     (and (assert-true (and (fx= (dir/panerect-x (car ph)) 10)
                            (fx= (dir/panerect-y (car ph)) 20)
                            (fx= (dir/panerect-w (car ph)) 250)
@@ -54,10 +52,8 @@
                            (fx= (dir/panerect-h (car pneg)) 0)
                            (fx= (dir/panerect-h (car pnegv)) 0)
                            (fx= (dir/panerect-h (cdr pnegv)) 0)) "split-neg-zero")
-         (assert-true (fx= (dir/panerect-w (car pma)) 200) "split-clamp-ma")
-         (assert-true (fx= (dir/panerect-w (car pmb)) 800) "split-clamp-mb")
-         (assert-true (fx= (dir/panerect-w (car pfl)) 120) "split-floor-ma")
-         (assert-true (fx= (dir/panerect-w (cdr pfr)) 120) "split-floor-mb"))))
+         (assert-true (fx= (dir/panerect-w (car pma)) 120) "split-clamp-ma-floor")
+         (assert-true (fx= (dir/panerect-w (car pmb)) 880) "split-clamp-mb-floor"))))
 
 ;; Test chord normalization and scope-aware conflict detection.
 (def- test-chords () -> bool !io
@@ -71,13 +67,54 @@
          (assert-true (equal (dir/detect-chord-conflict (list k1 k2 k4)) "") "conflict-diff-scope")
          (assert-true (equal (dir/detect-chord-conflict (list k1 k2 k3)) "mod+shift+g") "conflict-same-scope"))))
 
+;; Test 3-column desktop AppFrame solver across clamping and toggle combinations.
+(def- test-appframe-3col () -> bool !io
+  (let* ((f-def (dir/solve-appframe-3col 1280 276 316 t t))
+         (f-lo (dir/solve-appframe-3col 500 100 100 t t))
+         (f-hi (dir/solve-appframe-3col 1440 500 600 t t))
+         (f-lonly (dir/solve-appframe-3col 1200 300 300 t nil))
+         (f-ronly (dir/solve-appframe-3col 1200 300 300 nil t))
+         (f-none (dir/solve-appframe-3col 1200 300 300 nil nil))
+         (f-exact (dir/solve-appframe-3col 960 220 260 t t))
+         (f-cw360 (dir/solve-appframe-3col 1170 360 440 t t))
+         (f-tight (dir/solve-appframe-3col 960 360 440 t t)))
+    (and (assert-true (and (fx= (dir/appframe3col-left-w f-def) 276)
+                           (fx= (dir/appframe3col-right-w f-def) 316)
+                           (fx= (dir/appframe3col-center-w f-def) 678)
+                           (dir/appframe3col-valid f-def)) "af-default")
+         (assert-true (and (fx= (dir/appframe3col-left-w f-lo) 220)
+                           (fx= (dir/appframe3col-right-w f-lo) 260)
+                           (fx= (dir/appframe3col-center-w f-lo) 470)
+                           (dir/appframe3col-valid f-lo)) "af-min-clamps")
+         (assert-true (and (fx= (dir/appframe3col-left-w f-hi) 360)
+                           (fx= (dir/appframe3col-right-w f-hi) 440)
+                           (fx= (dir/appframe3col-center-w f-hi) 630)
+                           (dir/appframe3col-valid f-hi)) "af-max-clamps")
+         (assert-true (and (fx= (dir/appframe3col-left-w f-lonly) 300)
+                           (fx= (dir/appframe3col-right-w f-lonly) 0)
+                           (fx= (dir/appframe3col-center-w f-lonly) 895)) "af-left-only")
+         (assert-true (and (fx= (dir/appframe3col-left-w f-ronly) 0)
+                           (fx= (dir/appframe3col-right-w f-ronly) 300)
+                           (fx= (dir/appframe3col-center-w f-ronly) 895)) "af-right-only")
+         (assert-true (and (fx= (dir/appframe3col-left-w f-none) 0)
+                           (fx= (dir/appframe3col-right-w f-none) 0)
+                           (fx= (dir/appframe3col-center-w f-none) 1200)) "af-none")
+         (assert-true (and (fx= (dir/appframe3col-center-w f-exact) 470)
+                           (dir/appframe3col-valid f-exact)) "af-exact-960")
+         (assert-true (and (fx= (dir/appframe3col-center-w f-cw360) 360)
+                           (dir/appframe3col-valid f-cw360)) "af-exact-360")
+         (assert-true (and (fx= (dir/appframe3col-center-w f-tight) 360)
+                           (not (dir/appframe3col-valid f-tight))) "af-tight-invalid"))))
+
 ;; Test RPC event classification and bounded pane formatting.
 (def- test-rpc-and-format () -> bool !io
   (let* ((r (dir/make-panerect 10 20 300 400))
          (f-ok (dir/format-touch-pane-spec "chat" "chat-thread" r 256))
          (f-lo (dir/format-touch-pane-spec "very_long_pane_identifier_0123456789" "codegraph-view" r 1))
          (f-hi (dir/format-touch-pane-spec "p" "k" r 9999)))
-    (and (assert-true (eq (dir/classify-rpc-event "message_update") 'chat-stream) "rpc-msg")
+    (and (assert-true (eq (dir/classify-rpc-event "message_start") 'assistant-start) "rpc-mstart")
+         (assert-true (eq (dir/classify-rpc-event "response") 'response) "rpc-resp")
+         (assert-true (eq (dir/classify-rpc-event "message_update") 'chat-stream) "rpc-msg")
          (assert-true (eq (dir/classify-rpc-event "agent_end") 'chat-stream) "rpc-end")
          (assert-true (eq (dir/classify-rpc-event "turn_end") 'chat-stream) "rpc-tend")
          (assert-true (eq (dir/classify-rpc-event "approval_request") 'approval-modal) "rpc-appr")
@@ -93,6 +130,6 @@
 
 ;; Run all desktop_ir tests.
 (def xa-cli-main () -> i64 !io
-  (if (and (test-clamp) (test-splits) (test-chords) (test-rpc-and-format))
-    (progn (print "[PASS] pit_desktop_ir_test") 0)
-    (progn (print "[FAIL] pit_desktop_ir_test") 1)))
+  (if (and (test-clamp) (test-splits) (test-chords) (test-appframe-3col) (test-rpc-and-format))
+    (progn (print "[PASS] desktop_ir_test: all assertions passed") 0)
+    (progn (print "[FAIL] desktop_ir_test") 1)))

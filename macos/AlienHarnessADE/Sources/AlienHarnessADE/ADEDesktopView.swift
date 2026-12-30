@@ -1004,6 +1004,8 @@ public struct ADEDesktopView: View {
     HStack(spacing: 16) {
       Text("mode=\(client.activeMode)")
       Text("agent=\(client.busy ? "busy" : "idle")")
+      Text("agul=\(client.agulKernel.isPureAlienActive ? "pure-alien" : "fallback")")
+        .foregroundStyle(client.agulKernel.isPureAlienActive ? Color.green : Color.orange)
       Text("model=\(client.provider)/\(client.modelId)")
       Spacer()
       Text("sessions=\(sessionStore.sessions.count)")

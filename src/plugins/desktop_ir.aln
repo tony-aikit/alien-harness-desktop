@@ -1,4 +1,4 @@
-;;; src/plugins/desktop_ir.aln -- Pure-Alien (--caps none) native desktop IR kernel
+;;; packages/desktop/alien/desktop_ir.aln -- Pure-Alien (--caps none) native desktop IR kernel
 ;;; Provides deterministic split-pane solving, scope-aware keybind conflict detection,
 ;;; harness RPC event routing, and bounded touch_kit desktop pane formatting.
 
@@ -6,8 +6,10 @@
   (export
     PaneRect make-panerect panerect-x panerect-y panerect-w panerect-h
     SplitSpec make-splitspec splitspec-dir splitspec-ratio-bps splitspec-min-a splitspec-min-b
+    AppFrame3Col make-appframe3col appframe3col-left-w appframe3col-center-w
+    appframe3col-right-w appframe3col-valid
     KeyBind make-keybind keybind-scope keybind-chord keybind-action
-    clamp-pane-size solve-split-2 normalize-chord detect-chord-conflict
+    clamp-pane-size solve-split-2 solve-appframe-3col normalize-chord detect-chord-conflict
     classify-rpc-event format-touch-pane-spec)
 
   ;; Solved axis-aligned desktop pane rectangle in logical pixels.
@@ -23,6 +25,13 @@
     (ratio-bps i64)
     (min-a i64)
     (min-b i64))
+
+  ;; Solved 3-column desktop AppFrame dimensions (left, center, right, valid).
+  (struct AppFrame3Col
+    (left-w i64)
+    (center-w i64)
+    (right-w i64)
+    (valid bool))
 
   ;; Scoped keyboard chord binding for native desktop menus and panes.
   (struct KeyBind
@@ -69,6 +78,18 @@
                (sh (fx- ch fh)))
           (cons (make-panerect x y cw fh) (make-panerect x (fx+ y fh) cw sh))))))
 
+  ;; Solve deterministic 3-column desktop AppFrame widths (total >= 960,
+  ;; left in [220, 360] when shown, right in [260, 440] when shown, 5px divider each, center >= 360).
+  (def solve-appframe-3col ((total-w i64) (left-w i64) (right-w i64)
+                            (show-left bool) (show-right bool)) -> AppFrame3Col
+    (let* ((tw (floor-i64 total-w 960))
+           (lw (if show-left (clamp-i64 left-w 220 360) 0))
+           (rw (if show-right (clamp-i64 right-w 260 440) 0))
+           (divs (fx* (fx+ (if show-left 1 0) (if show-right 1 0)) 5))
+           (raw-cw (fx- (fx- tw (fx+ lw rw)) divs))
+           (cw (floor-i64 raw-cw 360)))
+      (make-appframe3col lw cw rw (fx>= raw-cw 360))))
+
   ;; Convert ASCII uppercase byte to lowercase, dropping spaces/tabs/CR.
   (def- norm-chord-loop ((s str) (i i64) (n i64) (sb !strbuf)) -> str
     (if (fx>= i n)
@@ -111,6 +132,8 @@
   ;; Route an alien-harness --mode rpc event type string to a desktop surface patch symbol.
   (def classify-rpc-event ((ev-type str)) -> sym
     (cond
+      ((equal ev-type "message_start") 'assistant-start)
+      ((equal ev-type "response") 'response)
       ((or (equal ev-type "message_update") (equal ev-type "agent_end") (equal ev-type "turn_end"))
        'chat-stream)
       ((equal ev-type "approval_request") 'approval-modal)

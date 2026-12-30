@@ -3,6 +3,10 @@
 ;;; and live alien-harness --mode rpc verification over stdio JSONL.
 
 (import desktop_ir :as dir)
+(import rpc_runtime :as rr)
+(import protocol_router :as prg)
+(import surface_planner :as spl)
+(import agul_kernel :as ak)
 (import action_cards :as ac)
 (import chunked_list :as cl)
 (import command_palette :as cp)
@@ -255,14 +259,33 @@
         (print-err (cat "[FAIL] acp-smoke: rc=" (str rc)))
         1))))
 
-;; CLI entrypoint dispatching --check-spec, --rpc-smoke, --acp-smoke, and --bench.
-(def xa-cli-main () -> i64 (!io !exec)
+;; Emit Pure-Alien AGUL surface IR module to out-path (zero Node/TS).
+(def- cmd-emit-ir ((out-path str)) -> i64 (!io !fs)
+  (let* ((panes (spl/default-ade-panes))
+         (binds (spl/default-ade-keybinds))
+         (ir (spl/emit-surface-ir-aln "alien_harness_desktop" "Alien Harness ADE"
+                                      "alien-touch-macos" "alien-harness" panes binds)))
+    (write-file out-path ir)
+    (print (cat "[PASS] emit-ir: " out-path " (" (str (len ir)) " bytes, pure-alien)"))
+    0))
+
+;; Verify all 9 Pure-Alien AGUL Desktop JSONL kernel ops.
+(def- cmd-kernel-smoke () -> i64 !io
+  (if (ak/run-kernel-self-check)
+    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=9/9") 0)
+    (progn (print-err "[FAIL] kernel-smoke failed") 1)))
+
+;; CLI entrypoint dispatching --check-spec, --emit-ir, --serve-kernel, --kernel-smoke, --rpc-smoke, --acp-smoke, and --bench.
+(def xa-cli-main () -> i64 (!io !fs !exec)
   (let ((args (get-args)))
     (cond
+      ((has-flag? args "--serve-kernel") (ak/serve-kernel-stdio))
+      ((has-flag? args "--kernel-smoke") (cmd-kernel-smoke))
+      ((has-flag? args "--emit-ir") (cmd-emit-ir (opt-val args "--emit-ir" "src/ade/ade_surface_ir.aln")))
       ((has-flag? args "--check-spec") (cmd-check-spec))
       ((has-flag? args "--rpc-smoke") (cmd-rpc-smoke args))
       ((has-flag? args "--acp-smoke") (cmd-acp-smoke args))
       ((has-flag? args "--bench") (cmd-bench))
       (t (progn
-           (print "Usage: alien-harness-desktop [--check-spec | --rpc-smoke | --acp-smoke | --bench]")
+           (print "Usage: alien-harness-desktop [--check-spec | --emit-ir <out.aln> | --serve-kernel | --kernel-smoke | --rpc-smoke | --acp-smoke | --bench]")
            0)))))

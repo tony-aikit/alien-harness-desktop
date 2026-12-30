@@ -42,6 +42,13 @@ PLUGINS = [
     "protocol_gateway",
 ]
 
+AGUL_MODS = [
+    "desktop_ir",
+    "rpc_runtime",
+    "protocol_router",
+    "surface_planner",
+]
+
 FORBIDDEN_PATTERNS = [
     re.compile(r"AIKitLLC", re.IGNORECASE),
     re.compile(r"lumilink", re.IGNORECASE),
@@ -105,6 +112,9 @@ def check_fmt_and_types() -> None:
     handwritten = (
         [f"src/plugins/{p}.aln" for p in PLUGINS]
         + [f"tests/pit_{p}_test.aln" for p in PLUGINS]
+        + [f"src/agul/{m}.aln" for m in AGUL_MODS]
+        + ["src/agul/agul_kernel.aln"]
+        + [f"tests/agul/{m}_test.aln" for m in AGUL_MODS]
         + ["src/ade/ade_cli.aln", "src/ade/ade_touch_ui.aln"]
     )
     fmt = run([str(ALIEN_DIR / "build/alien-fmt"), "--check", *handwritten], capture=True)
@@ -113,11 +123,23 @@ def check_fmt_and_types() -> None:
 
     alien = str(ALIEN_DIR / "build/alien")
     lib_dir = str(ALIEN_DIR / "lib")
+    for m in AGUL_MODS:
+        r = run(
+            [
+                alien, "--check-only", "--strict-types", "--caps", "none",
+                "--lib-dir", "src/agul", "--lib-dir", lib_dir,
+                "--file", f"src/agul/{m}.aln",
+            ],
+            capture=True,
+        )
+        if r.returncode != 0:
+            fail(f"strict --caps none failed on src/agul/{m}.aln:\n{r.stderr}")
+
     for p in PLUGINS:
         r = run(
             [
                 alien, "--check-only", "--strict-types", "--caps", "none",
-                "--lib-dir", "src/plugins", "--lib-dir", lib_dir,
+                "--lib-dir", "src/plugins", "--lib-dir", "src/agul", "--lib-dir", lib_dir,
                 "--file", f"src/plugins/{p}.aln",
             ],
             capture=True,
@@ -134,7 +156,8 @@ def check_fmt_and_types() -> None:
     )
     if r_ir.returncode != 0:
         fail(f"strict --caps none failed on ade_surface_ir.aln:\n{r_ir.stderr}")
-    print(f"[PASS] alien-fmt & strict --caps none typecheck ({len(PLUGINS) + 1}/{len(PLUGINS) + 1} modules)")
+    total_pure = len(AGUL_MODS) + len(PLUGINS) + 1
+    print(f"[PASS] alien-fmt & strict --caps none typecheck ({total_pure}/{total_pure} modules)")
 
 
 def check_agul_spec() -> None:
@@ -182,6 +205,10 @@ def check_runtime_and_budgets() -> None:
     if rc1 != 0:
         fail(f"cli --check-spec failed (rc={rc1})")
 
+    rck, msk, rssk = measure_rss([str(cli), "--kernel-smoke"])
+    if rck != 0:
+        fail(f"cli --kernel-smoke failed (rc={rck})")
+
     rc2, ms2, rss2 = measure_rss([str(cli), "--rpc-smoke", "--harness", str(HARNESS_BIN), "--workspace", str(ROOT)])
     if rc2 != 0:
         fail(f"cli --rpc-smoke failed (rc={rc2})")
@@ -204,6 +231,7 @@ def check_runtime_and_budgets() -> None:
         f"  ade_touch_ui.ambc bytecode:   {ambc.stat().st_size:,} B\n"
         f"  AlienHarnessADE (Swift 6):    {swift_bin.stat().st_size:,} B\n"
         f"  cli --check-spec:             {ms1:.1f} ms | peak RSS {rss1:.2f} MiB\n"
+        f"  cli --kernel-smoke (AGUL):    {msk:.1f} ms | peak RSS {rssk:.2f} MiB\n"
         f"  cli --rpc-smoke (live RPC):   {ms2:.1f} ms | peak RSS {rss2:.2f} MiB\n"
         f"  AlienHarnessADE --smoke-rpc:  {ms3:.1f} ms | peak RSS {rss3:.2f} MiB\n"
         f"  AlienHarnessADE --smoke-imp:  {ms4:.1f} ms | peak RSS {rss4:.2f} MiB\n"

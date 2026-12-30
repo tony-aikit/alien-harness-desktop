@@ -106,6 +106,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillTerminate(_ notification: Notification) {
     protocols.stopBoth()
     client.disconnect()
+    client.agulKernel.shutdown()
   }
 
   private func buildWindow() -> NSWindow {
@@ -417,7 +418,8 @@ enum AlienHarnessADEntry {
       let catalog = ModelCatalogStore(workspacePath: workspace)
       if let p = cliProvider { catalog.config.provider = p }
       if let m = cliModel { catalog.config.model = m }
-      let client = HarnessRpcClient(workspacePath: workspace)
+      let kernel = AgulDesktopKernel(workspacePath: workspace)
+      let client = HarnessRpcClient(workspacePath: workspace, agulKernel: kernel)
       client.provider = catalog.config.provider
       client.modelId = catalog.config.model
       client.apiBase = catalog.config.apiBase
@@ -450,6 +452,7 @@ enum AlienHarnessADEntry {
         catalogProviders: catalog.providers,
         defaultProvider: catalog.config.provider,
         defaultModel: catalog.config.model,
+        agulKernel: kernel,
         runtimeConfigProvider: { cfgBox.get() },
         sessionSnapshotProvider: {
           MainActor.assumeIsolated { sessionStore.sessions }
@@ -641,9 +644,10 @@ enum AlienHarnessADEntry {
       } catch {}
     }
 
-    let ok = mockStarted && acpRouterOk && mcpRouterOk && missingKeyAcpOk && offlineCostOk && tcpOk && httpOk && harnessAcpOk
+    let ok = mockStarted && liveRouter.agulKernel.isPureAlienActive && acpRouterOk && mcpRouterOk && missingKeyAcpOk && offlineCostOk && tcpOk && httpOk && harnessAcpOk
     let summary: [String: Any] = [
       "ok": ok,
+      "agulPureAlienKernel": liveRouter.agulKernel.isPureAlienActive,
       "acpRouterOk": acpRouterOk,
       "mcpRouterOk": mcpRouterOk,
       "liveLlmAcpMcpOk": (acpLiveReply.contains("Goal audit complete") && (mcpCallPrompt.responses.first?.contains("Goal audit complete") == true)),
@@ -912,9 +916,11 @@ enum AlienHarnessADEntry {
 
     let elapsedMs = Int(Date().timeIntervalSince(start) * 1000.0)
     let defaultOk = (client.provider == "deepseek" && client.modelId == "deepseek-flash")
-    let ok = failClosedOk && maskOk && defaultOk && client.sessionId != "disconnected" && client.commands.count > 0 && liveLlmGoalOk && missingKeyGuardOk
+    let kernelActive = client.agulKernel.isPureAlienActive
+    let ok = failClosedOk && maskOk && defaultOk && kernelActive && client.sessionId != "disconnected" && client.commands.count > 0 && liveLlmGoalOk && missingKeyGuardOk
     let result: [String: Any] = [
       "ok": ok,
+      "agulPureAlienKernel": kernelActive,
       "sessionId": client.sessionId,
       "provider": client.provider,
       "model": client.modelId,

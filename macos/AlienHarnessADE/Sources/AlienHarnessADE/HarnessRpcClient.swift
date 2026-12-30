@@ -234,6 +234,7 @@ public final class HarnessRpcClient {
   private var lastApiKeyOverride: String?
   private var expectingNewAssistantBubble: Bool = false
   public private(set) var workspacePath: String
+  public let agulKernel: AgulDesktopKernel
 
   nonisolated public static let localSlashCommands: Set<String> = [
     "/graph", "/map", "/cost", "/fleet", "/recall", "/recall-hybrid", "/note",
@@ -244,8 +245,12 @@ public final class HarnessRpcClient {
     "/msg", "/lock", "/webfetch",
   ]
 
-  public init(workspacePath: String = FileManager.default.currentDirectoryPath) {
+  public init(
+    workspacePath: String = FileManager.default.currentDirectoryPath,
+    agulKernel: AgulDesktopKernel? = nil
+  ) {
     self.workspacePath = workspacePath
+    self.agulKernel = agulKernel ?? AgulDesktopKernel(workspacePath: workspacePath)
     self.reloadWorkspaceFiles()
   }
 
@@ -296,7 +301,17 @@ public final class HarnessRpcClient {
     let effEnv = apiKeyEnv ?? self.apiKeyEnv
     let effMode = mode ?? self.activeMode
     let resolvedKey = Self.effectiveKey(provider: effProvider, apiKeyEnv: effEnv, override: apiKeyOverride)
-    let enableLive = !resolvedKey.isEmpty
+    let plan = agulKernel.planConnect(
+      provider: effProvider,
+      model: effModel,
+      apiBase: effBase,
+      apiDialect: effDialect,
+      apiKeyEnv: effEnv,
+      hasKey: !resolvedKey.isEmpty,
+      mode: effMode,
+      workspace: workspacePath
+    )
+    let enableLive = plan.liveLlmEnabled
 
     self.provider = effProvider
     self.modelId = effModel
@@ -308,26 +323,7 @@ public final class HarnessRpcClient {
     self.lastApiKeyOverride = resolvedKey.isEmpty ? nil : resolvedKey
     self.liveLlmEnabled = enableLive
 
-    var args = [
-      "--mode", "rpc",
-      "--no-session",
-      "--provider", effProvider,
-      "--model", effModel,
-      "--api-dialect", effDialect,
-      "--workspace", workspacePath,
-    ]
-    if enableLive {
-      if !effBase.isEmpty {
-        args.append(contentsOf: ["--api-base", effBase])
-      }
-      if !effEnv.isEmpty {
-        args.append(contentsOf: ["--api-key-env", effEnv])
-      }
-      args.append("--live-llm")
-    }
-    if Self.isWritableMode(effMode) {
-      args.append(contentsOf: ["--allow-write", "--allow-bash"])
-    }
+    let args = plan.args
 
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: harnessPath)
@@ -508,39 +504,37 @@ public final class HarnessRpcClient {
   public func sendPrompt(_ text: String) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    let masked = ADESecretMasker.mask(trimmed)
+    let masked = agulKernel.maskSecrets(trimmed)
     messages.append(ADEChatMessage(role: "user", content: masked))
     expectingNewAssistantBubble = true
 
-    if trimmed == "/compact" {
-      sendCommand(type: "compact")
-      return
-    }
+    let nextRound = (goal.status == "running") ? min(goal.maxRounds, goal.round + 1) : 1
+    let route = agulKernel.routePrompt(
+      prompt: trimmed,
+      liveLlmEnabled: liveLlmEnabled,
+      workspace: workspacePath,
+      goalRound: nextRound,
+      goalMaxRounds: goal.maxRounds
+    )
 
-    if trimmed == "/goal" || trimmed.hasPrefix("/goal ") {
-      let objective = trimmed.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
-      if objective.isEmpty {
-        messages.append(ADEChatMessage(
-          role: "assistant",
-          content: "Usage: /goal <objective> — example: /goal Audit cache hit across 10 turns"
-        ))
-        return
-      }
-      let isContinuation = (goal.status == "running" && goal.objective == objective)
+    switch route.action {
+    case "empty":
+      return
+    case "cmd-compact":
+      sendCommand(type: "compact")
+    case "goal-usage":
+      messages.append(ADEChatMessage(
+        role: "assistant",
+        content: "Usage: /goal <objective> — example: /goal Audit cache hit across 10 turns"
+      ))
+    case "send-live-goal":
+      let isContinuation = (goal.status == "running" && goal.objective == route.objective)
       goal.goalId = isContinuation ? goal.goalId : "goal-\(Int(Date().timeIntervalSince1970) % 10000)"
-      goal.objective = objective
+      goal.objective = route.objective
       goal.round = isContinuation ? min(goal.maxRounds, goal.round + 1) : 1
       goal.checksPassed = isContinuation ? goal.checksPassed : 0
       goal.checksRequired = 4
-      goal.status = liveLlmEnabled ? "running" : "awaiting-key"
-
-      if !liveLlmEnabled {
-        messages.append(ADEChatMessage(
-          role: "assistant",
-          content: missingApiKeyMessage()
-        ))
-        return
-      }
+      goal.status = "running"
       if !connected {
         messages.append(ADEChatMessage(
           role: "assistant",
@@ -548,31 +542,33 @@ public final class HarnessRpcClient {
         ))
         return
       }
-      let goalPrompt = "Goal Mode [Round \(goal.round)/\(goal.maxRounds)] — Objective: \(objective)\n\nWork systematically on this objective using available tools in workspace \(workspacePath). Provide concrete findings, metrics, and next steps."
-      sendCommand(type: "prompt", extra: ["message": goalPrompt])
-      return
-    }
-
-    if trimmed.hasPrefix("/") {
-      let firstWord = String(trimmed.split(whereSeparator: \.isWhitespace).first ?? Substring(trimmed))
-      let isLocalCmd = Self.localSlashCommands.contains(firstWord)
-      let isSkillCmd = trimmed.hasPrefix("/skill:") && liveLlmEnabled
-      if isLocalCmd || isSkillCmd {
-        if connected {
-          sendCommand(type: "prompt", extra: ["message": trimmed])
-        } else {
-          messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run \(firstWord)."))
-        }
-        return
+      sendCommand(type: "prompt", extra: ["message": route.message])
+    case "send-local-slash":
+      if connected {
+        sendCommand(type: "prompt", extra: ["message": route.message])
+      } else {
+        messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run \(route.message)."))
       }
-    }
-
-    if !connected {
-      messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run live prompts."))
-    } else if !liveLlmEnabled {
-      messages.append(ADEChatMessage(role: "assistant", content: missingApiKeyMessage()))
-    } else {
-      sendCommand(type: "prompt", extra: ["message": trimmed])
+    case "send-live-prompt":
+      if !connected {
+        messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run live prompts."))
+      } else {
+        sendCommand(type: "prompt", extra: ["message": route.message])
+      }
+    default:
+      if !route.objective.isEmpty {
+        goal.goalId = "goal-\(Int(Date().timeIntervalSince1970) % 10000)"
+        goal.objective = route.objective
+        goal.round = 1
+        goal.checksPassed = 0
+        goal.checksRequired = 4
+        goal.status = "awaiting-key"
+      }
+      if !connected {
+        messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run live prompts."))
+      } else {
+        messages.append(ADEChatMessage(role: "assistant", content: missingApiKeyMessage()))
+      }
     }
   }
 
@@ -632,10 +628,7 @@ public final class HarnessRpcClient {
         totalOutputTokens += outTok
         totalCacheReadTokens += cacheR
         totalCostUsd += turnCost
-        let denom = totalInputTokens + totalCacheReadTokens
-        if denom > 0 {
-          cacheHitPct = Int((Double(totalCacheReadTokens) * 100.0 / Double(denom)).rounded())
-        }
+        cacheHitPct = agulKernel.computeCacheHitPct(inputTokens: totalInputTokens, cacheReadTokens: totalCacheReadTokens)
         if goal.status == "running" {
           goal.checksPassed = min(goal.checksRequired, goal.checksPassed + 1)
           goal.spentMicroUsd = Int((totalCostUsd * 1_000_000.0).rounded())

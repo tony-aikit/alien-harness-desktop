@@ -42,6 +42,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
   private let defaultModel: String
   private let runtimeConfigProvider: @Sendable () -> ADEProtocolRuntimeConfig
   private let sessionSnapshotProvider: @Sendable () -> [ImportedSession]
+  public let agulKernel: AgulDesktopKernel
 
   public init(
     harnessPath: String,
@@ -49,6 +50,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
     catalogProviders: [CatalogProvider] = [],
     defaultProvider: String = "deepseek",
     defaultModel: String = "deepseek-flash",
+    agulKernel: AgulDesktopKernel? = nil,
     runtimeConfigProvider: (@Sendable () -> ADEProtocolRuntimeConfig)? = nil,
     sessionSnapshotProvider: @escaping @Sendable () -> [ImportedSession] = { [] }
   ) {
@@ -57,6 +59,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
     self.catalogProviders = catalogProviders
     self.defaultProvider = defaultProvider
     self.defaultModel = defaultModel
+    self.agulKernel = agulKernel ?? AgulDesktopKernel(workspacePath: workspacePath)
     self.runtimeConfigProvider = runtimeConfigProvider ?? {
       let envVar = defaultProvider == "deepseek" ? "DEEPSEEK_API_KEY" : "\(defaultProvider.uppercased())_API_KEY"
       return ADEProtocolRuntimeConfig(
@@ -378,14 +381,17 @@ public final class DualProtocolRouter: @unchecked Sendable {
       }
       return (jsonString(["count": rows.count, "sessions": rows]), false)
     case "ade_validate_layout":
-      let w = max(960, (args["width"] as? Int) ?? 1280)
-      let lw = min(max((args["leftWidth"] as? Int) ?? 276, 220), 360)
-      let rw = min(max((args["rightWidth"] as? Int) ?? 316, 260), 440)
-      let cw = max(360, w - lw - rw - 10)
-      return (jsonString(["valid": true, "leftWidth": lw, "centerWidth": cw, "rightWidth": rw]), false)
+      let solved = agulKernel.solveLayout(
+        width: (args["width"] as? Int) ?? 1280,
+        leftWidth: (args["leftWidth"] as? Int) ?? 276,
+        rightWidth: (args["rightWidth"] as? Int) ?? 316,
+        showLeft: (args["showLeft"] as? Bool) ?? true,
+        showRight: (args["showRight"] as? Bool) ?? true
+      )
+      return (jsonString(["valid": solved.valid, "leftWidth": solved.leftWidth, "centerWidth": solved.centerWidth, "rightWidth": solved.rightWidth]), false)
     case "ade_mask_secrets":
       let text = (args["text"] as? String) ?? ""
-      return (ADESecretMasker.mask(text), false)
+      return (agulKernel.maskSecrets(text), false)
     default:
       return ("Unknown tool: \(name)", true)
     }
@@ -413,61 +419,42 @@ public final class DualProtocolRouter: @unchecked Sendable {
       return "Harness binary unavailable at \(harnessPath)."
     }
 
-    let firstWord = String(trimmed.split(whereSeparator: \.isWhitespace).first ?? Substring(trimmed))
-    let isLocalSlash = trimmed.hasPrefix("/") && HarnessRpcClient.localSlashCommands.contains(firstWord)
-    let isGoal = (trimmed == "/goal" || trimmed.hasPrefix("/goal "))
-
     var effectiveKey = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     if effectiveKey.isEmpty && !cfg.apiKeyEnv.isEmpty {
       effectiveKey = ProcessInfo.processInfo.environment[cfg.apiKeyEnv]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
-    if effectiveKey.isEmpty && cfg.provider == "ollama" {
-      effectiveKey = "ollama-local"
+
+    let plan = agulKernel.planProtocolPrompt(
+      prompt: trimmed,
+      provider: cfg.provider,
+      model: cfg.model,
+      apiBase: cfg.apiBase,
+      apiDialect: cfg.apiDialect,
+      apiKeyEnv: cfg.apiKeyEnv,
+      hasKey: !effectiveKey.isEmpty,
+      workspace: workspacePath
+    )
+
+    switch plan.action {
+    case "goal-usage":
+      return "Usage: /goal <objective>"
+    case "missing-key":
+      return "Live LLM unavailable: missing \(cfg.apiKeyEnv) for \(cfg.provider)/\(cfg.model). Configure it in Alien Harness ADE (Providers & Models) or export \(cfg.apiKeyEnv). Local commands like /graph audit, /map, /fleet, /cost work without an API key."
+    case "empty":
+      return "Empty prompt."
+    default:
+      break
     }
 
-    let promptToSend: String
-    if isGoal {
-      let objective = trimmed.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
-      if objective.isEmpty {
-        return "Usage: /goal <objective>"
-      }
-      if effectiveKey.isEmpty {
-        return "Live LLM unavailable: missing \(cfg.apiKeyEnv) for \(cfg.provider)/\(cfg.model). Configure it in Alien Harness ADE (Providers & Models) or export \(cfg.apiKeyEnv). Local commands like /graph audit, /map, /fleet, /cost work without an API key."
-      }
-      promptToSend = "Goal Mode [Round 1/8] — Objective: \(objective)\n\nWork systematically on this objective using available tools in workspace \(workspacePath). Provide concrete findings, metrics, and next steps."
-    } else if isLocalSlash {
-      promptToSend = trimmed
-    } else {
-      if effectiveKey.isEmpty {
-        return "Live LLM unavailable: missing \(cfg.apiKeyEnv) for \(cfg.provider)/\(cfg.model). Configure it in Alien Harness ADE (Providers & Models) or export \(cfg.apiKeyEnv). Local commands like /graph audit, /map, /fleet, /cost work without an API key."
-      }
-      promptToSend = trimmed
-    }
-
-    var args = [
-      "--mode", "rpc",
-      "--no-session",
-      "--provider", cfg.provider,
-      "--model", cfg.model,
-      "--api-dialect", cfg.apiDialect,
-      "--workspace", workspacePath,
-    ]
     var envOverrides: [String: String] = [:]
-    if !isLocalSlash && !effectiveKey.isEmpty {
-      if !cfg.apiBase.isEmpty {
-        args.append(contentsOf: ["--api-base", cfg.apiBase])
-      }
-      if !cfg.apiKeyEnv.isEmpty {
-        args.append(contentsOf: ["--api-key-env", cfg.apiKeyEnv])
-        envOverrides[cfg.apiKeyEnv] = effectiveKey
-      }
-      args.append("--live-llm")
+    if plan.liveLlmEnabled && !cfg.apiKeyEnv.isEmpty && !effectiveKey.isEmpty {
+      envOverrides[cfg.apiKeyEnv] = effectiveKey
     }
 
-    let reqLine = jsonString(["id": "1", "type": "prompt", "message": promptToSend]) + "\n"
+    let reqLine = jsonString(["id": "1", "type": "prompt", "message": plan.message]) + "\n"
     let (stdoutText, stderrText) = runSubprocessPair(
       executable: harnessPath,
-      args: args,
+      args: plan.args,
       stdinText: reqLine,
       envOverrides: envOverrides
     )
