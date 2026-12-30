@@ -190,7 +190,7 @@ public final class HarnessRpcClient {
   public var actionCards: [ADEActionCard] = [
     ADEActionCard(
       id: "card-1",
-      title: "Run Pure-Alien PIT gate across 6 leaf plugins",
+      title: "Run Pure-Alien PIT gate across 8 leaf plugins",
       tool: "bash",
       risk: "medium",
       status: "pending",

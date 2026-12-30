@@ -6,14 +6,14 @@ import AlienHarnessADECore
 @Observable
 public final class ADEViewModel {
   public var showSidebar = true
-  public var showBottomDrawer = true
+  public var showRightDock = true
   public var showPalette = false
   public var showModelsSheet = false
   public var showImportSheet = false
   public var showTouchCanvas = false
-  public var sidebarTab = "Sessions"
-  public var rightTab = "CodeGraph"
-  public var bottomTab = "Team"
+  public var leftSidebarWidth: CGFloat = 276
+  public var rightDockWidth: CGFloat = 316
+  public var rightTab = "Files"
   public var draftPrompt = ""
   public var paletteQuery = ""
   public var providerSearch = ""
@@ -44,27 +44,44 @@ public struct ADEDesktopView: View {
     VStack(spacing: 0) {
       toolbarBar
       Divider()
-      HSplitView {
-        if vm.showSidebar {
-          leftSidebar
-            .frame(minWidth: 210, idealWidth: 250, maxWidth: 340)
-        }
-        VSplitView {
-          HSplitView {
-            centerPane
-              .frame(minWidth: 400, idealWidth: 640)
-            rightInspector
-              .frame(minWidth: 260, idealWidth: 320, maxWidth: 440)
+      GeometryReader { geo in
+        let totalW = geo.size.width
+        let leftW: CGFloat = vm.showSidebar ? min(max(vm.leftSidebarWidth, 220), 360) : 0
+        let rightW: CGFloat = vm.showRightDock ? min(max(vm.rightDockWidth, 260), 440) : 0
+        let divCount: CGFloat = (vm.showSidebar ? 1 : 0) + (vm.showRightDock ? 1 : 0)
+        let centerW = max(360, totalW - leftW - rightW - divCount * 5)
+
+        HStack(spacing: 0) {
+          if vm.showSidebar {
+            leftSessionsSidebar
+              .frame(width: leftW)
+              .frame(maxHeight: .infinity)
+              .background(Color(nsColor: .windowBackgroundColor))
+
+            dragHandle(isLeft: true)
           }
-          if vm.showBottomDrawer {
-            bottomDrawer
-              .frame(minHeight: 140, idealHeight: 185, maxHeight: 320)
+
+          centerChatStage
+            .frame(width: centerW)
+            .frame(maxHeight: .infinity)
+            .background(Color(nsColor: .textBackgroundColor))
+
+          if vm.showRightDock {
+            dragHandle(isLeft: false)
+
+            rightDockSidebar
+              .frame(width: rightW)
+              .frame(maxHeight: .infinity)
+              .background(Color(nsColor: .windowBackgroundColor))
           }
         }
+        .frame(width: totalW, height: geo.size.height, alignment: .leading)
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       Divider()
       statusBar
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .sheet(isPresented: $vm.showPalette) { commandPaletteSheet }
     .sheet(isPresented: $vm.showModelsSheet) { modelsSettingsSheet }
     .sheet(isPresented: $vm.showImportSheet) { sessionImportSheet }
@@ -77,29 +94,86 @@ public struct ADEDesktopView: View {
     .background(hiddenShortcutButtons)
   }
 
+  private func dragHandle(isLeft: Bool) -> some View {
+    ZStack {
+      Color(nsColor: .windowBackgroundColor)
+      Rectangle()
+        .fill(Color(nsColor: .separatorColor))
+        .frame(width: 1)
+    }
+    .frame(width: 5)
+    .contentShape(Rectangle())
+    .gesture(
+      DragGesture(minimumDistance: 1)
+        .onChanged { value in
+          if isLeft {
+            vm.leftSidebarWidth = min(max(vm.leftSidebarWidth + value.translation.width, 220), 360)
+          } else {
+            vm.rightDockWidth = min(max(vm.rightDockWidth - value.translation.width, 260), 440)
+          }
+        }
+    )
+  }
+
   private var hiddenShortcutButtons: some View {
     Group {
       Button("") { vm.showPalette.toggle() }.keyboardShortcut("k", modifiers: .command)
       Button("") { vm.showSidebar.toggle() }.keyboardShortcut("b", modifiers: .command)
-      Button("") { vm.showBottomDrawer.toggle() }.keyboardShortcut("j", modifiers: .command)
-      Button("") { vm.rightTab = "CodeGraph" }.keyboardShortcut("g", modifiers: [.command, .shift])
+      Button("") { vm.showRightDock.toggle() }.keyboardShortcut("j", modifiers: .command)
+      Button("") {
+        vm.showRightDock = true
+        vm.rightTab = "CodeGraph"
+      }.keyboardShortcut("g", modifiers: [.command, .shift])
     }
     .hidden()
   }
 
+  // MARK: - Top Window Bar
+
   private var toolbarBar: some View {
-    HStack(spacing: 12) {
-      Label("Alien Harness ADE", systemImage: "cpu.fill")
-        .font(.headline)
-      Picker("Mode", selection: $client.activeMode) {
-        Text("Plan").tag("plan")
-        Text("Act").tag("act")
-        Text("Architect").tag("architect")
-        Text("Review").tag("review")
+    HStack(spacing: 10) {
+      Button {
+        vm.showSidebar.toggle()
+      } label: {
+        Image(systemName: "sidebar.left")
       }
-      .pickerStyle(.segmented)
-      .frame(width: 280)
+      .buttonStyle(.borderless)
+      .help("Toggle Sessions Sidebar (Cmd+B)")
+
+      Label(URL(fileURLWithPath: client.workspacePath).lastPathComponent, systemImage: "folder")
+        .font(.caption.bold())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.secondary.opacity(0.12))
+        .clipShape(Capsule())
+
+      Button {
+        startNewChat()
+      } label: {
+        Label("New Chat", systemImage: "square.and.pencil")
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+
       Spacer()
+
+      if let active = sessionStore.selectedSession {
+        HStack(spacing: 5) {
+          Image(systemName: active.source.sfSymbol)
+            .font(.caption)
+            .foregroundStyle(active.source.accentColor)
+          Text(active.title)
+            .font(.callout.bold())
+            .lineLimit(1)
+        }
+        .frame(maxWidth: 320)
+      } else {
+        Text("Alien Harness ADE")
+          .font(.callout.bold())
+      }
+
+      Spacer()
+
       Button {
         vm.showImportSheet = true
       } label: {
@@ -113,92 +187,72 @@ public struct ADEDesktopView: View {
         }
       }
       .buttonStyle(.bordered)
+      .controlSize(.small)
+
       Button {
-        let pid = catalog.config.provider
-        catalog.selectedProviderId = pid
-        catalog.selectedModelId = catalog.config.model
-        vm.draftApiBase = catalog.effectiveApiBase(for: pid)
-        vm.draftDialect = catalog.config.apiDialect
-        vm.draftApiKey = ""
-        vm.showModelsSheet = true
+        openModelsSheet()
       } label: {
         Label("\(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model)", systemImage: "slider.horizontal.3")
           .lineLimit(1)
       }
       .buttonStyle(.bordered)
-      Toggle("AlienTouch View", isOn: $vm.showTouchCanvas)
-        .toggleStyle(.switch)
-        .controlSize(.small)
+      .controlSize(.small)
+
       Button { vm.showPalette = true } label: {
         Label("Cmd+K", systemImage: "magnifyingglass")
       }
       .buttonStyle(.bordered)
-      Circle()
-        .fill(client.connected ? Color.green : Color.orange)
-        .frame(width: 8, height: 8)
-      Text(client.connected ? "RPC Live" : "Standby")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      .controlSize(.small)
+
+      Button {
+        vm.showRightDock.toggle()
+      } label: {
+        Image(systemName: "sidebar.right")
+      }
+      .buttonStyle(.borderless)
+      .help("Toggle Right Dock (Cmd+J)")
+
+      HStack(spacing: 4) {
+        Circle()
+          .fill(client.connected ? Color.green : Color.orange)
+          .frame(width: 7, height: 7)
+        Text(client.connected ? "Live" : "Standby")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .background(.bar)
   }
 
-  private var leftSidebar: some View {
-    VStack(spacing: 0) {
-      Picker("", selection: $vm.sidebarTab) {
-        Text("Sessions").tag("Sessions")
-        Text("Files").tag("Files")
-        Text("Plugins").tag("Plugins")
-      }
-      .pickerStyle(.segmented)
-      .padding(8)
-      Divider()
-      if vm.sidebarTab == "Sessions" {
-        sessionsSidebarPane
-      } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 6) {
-            if vm.sidebarTab == "Files" {
-              ForEach(client.workspaceFiles, id: \.self) { file in
-                Label(file, systemImage: "doc.text")
-                  .font(.system(.caption, design: .monospaced))
-                  .lineLimit(1)
-              }
-            } else {
-              ForEach(client.plugins) { plugin in
-                HStack {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(plugin.title).font(.caption.bold())
-                    Text("\(plugin.slot) | \(plugin.tier)\(plugin.core ? " | core" : "")")
-                      .font(.caption2)
-                      .foregroundStyle(.secondary)
-                  }
-                  Spacer()
-                  Toggle("", isOn: Binding(
-                    get: { plugin.enabled },
-                    set: { _ in client.togglePlugin(id: plugin.id) }
-                  ))
-                  .labelsHidden()
-                  .disabled(plugin.core && plugin.enabled)
-                  .controlSize(.mini)
-                }
-                .padding(.vertical, 2)
-              }
-            }
-          }
-          .padding(10)
-        }
-      }
-    }
+  private func openModelsSheet() {
+    let pid = catalog.config.provider
+    catalog.selectedProviderId = pid
+    catalog.selectedModelId = catalog.config.model
+    vm.draftApiBase = catalog.effectiveApiBase(for: pid)
+    vm.draftDialect = catalog.config.apiDialect
+    vm.draftApiKey = ""
+    vm.showModelsSheet = true
   }
 
-  private var sessionsSidebarPane: some View {
+  private func startNewChat() {
+    sessionStore.selectedSessionId = nil
+    client.messages = [
+      ADEChatMessage(
+        role: "assistant",
+        content: "New conversation started on \(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model). Type a message, `/` for commands, or `@` for workspace files.",
+        reasoning: "Ready for live RPC turns against alien-harness."
+      )
+    ]
+  }
+
+  // MARK: - Left Column: DSH-Style Multi-Source Sessions Sidebar
+
+  private var leftSessionsSidebar: some View {
     let counts = sessionStore.countBySource
     let items = sessionStore.filteredSessions
     return VStack(spacing: 6) {
-      // Live sync status & sort indicator
       HStack(spacing: 6) {
         if sessionStore.isSyncing {
           ProgressView(value: sessionStore.syncProgress)
@@ -207,11 +261,13 @@ public struct ADEDesktopView: View {
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
         } else {
-          Text("Last Active ↓ · \(items.count)/\(sessionStore.sessions.count)")
-            .font(.caption2)
+          Label("Sessions · Last Active ↓", systemImage: "clock.arrow.circlepath")
+            .font(.caption.bold())
+          Spacer()
+          Text("\(items.count)/\(sessionStore.sessions.count)")
+            .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
         }
-        Spacer()
         Button {
           Task { await sessionStore.syncAllSources() }
         } label: {
@@ -221,16 +277,14 @@ public struct ADEDesktopView: View {
         .disabled(sessionStore.isSyncing)
         .help("Sync sessions from all ADE/IDE sources")
       }
-      .padding(.horizontal, 8)
-      .padding(.top, 6)
+      .padding(.horizontal, 10)
+      .padding(.top, 10)
 
-      // Search input
       TextField("Filter title, workspace, model...", text: $sessionStore.searchQuery)
         .textFieldStyle(.roundedBorder)
         .controlSize(.small)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
 
-      // Horizontal source icon filter chips
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 4) {
           Button {
@@ -268,10 +322,9 @@ public struct ADEDesktopView: View {
             }
           }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
       }
 
-      // Secondary criteria row: Time Range, Status, Workspace, Pinned, Reset
       VStack(spacing: 4) {
         HStack(spacing: 4) {
           Picker("Time", selection: $sessionStore.timeRange) {
@@ -312,11 +365,10 @@ public struct ADEDesktopView: View {
           .controlSize(.mini)
         }
       }
-      .padding(.horizontal, 8)
+      .padding(.horizontal, 10)
 
       Divider()
 
-      // Sessions list sorted strictly by lastActive descending
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 4) {
           if items.isEmpty {
@@ -330,7 +382,7 @@ public struct ADEDesktopView: View {
             }
           }
         }
-        .padding(6)
+        .padding(8)
       }
     }
   }
@@ -338,7 +390,6 @@ public struct ADEDesktopView: View {
   private func sessionRowView(_ sess: ImportedSession) -> some View {
     let selected = (sessionStore.selectedSessionId == sess.uniqueKey)
     return HStack(alignment: .top, spacing: 8) {
-      // Distinct per-source colored icon badge
       ZStack {
         RoundedRectangle(cornerRadius: 6)
           .fill(sess.source.accentColor.opacity(0.18))
@@ -396,88 +447,309 @@ public struct ADEDesktopView: View {
         client.messages.append(
           ADEChatMessage(
             role: "system",
-            content: "Imported [\(sess.source.shortBadge)] \(sess.title) (workspace: \(sess.workspace), last active: \(sess.relativeLastActive()), \(sess.messageCount) msgs)."
+            content: "Imported [\(sess.source.shortBadge)] \(sess.title) · workspace: \(sess.workspace) · last active: \(sess.relativeLastActive()) · \(sess.messageCount) msgs."
           )
         )
       }
     }
   }
 
-  private var centerPane: some View {
-    Group {
-      if vm.showTouchCanvas {
-        VStack(spacing: 0) {
-          HStack {
-            Text("Single-Source AlienTouch View (AM_PROFILE_UI_V1)")
-              .font(.caption.bold())
-              .foregroundStyle(.secondary)
-            Spacer()
-          }
-          .padding(8)
-          Divider()
-          AlienHarnessADETouchRootView(store: vm.touchStore)
+  // MARK: - Center Column: DSH-Style Main Chat Stage & Floating Composer
+
+  private var centerChatStage: some View {
+    VStack(spacing: 0) {
+      // Conversation sub-header
+      HStack(spacing: 10) {
+        if let active = sessionStore.selectedSession {
+          Image(systemName: active.source.sfSymbol)
+            .font(.caption)
+            .foregroundStyle(active.source.accentColor)
+          Text(active.title)
+            .font(.caption.bold())
+            .lineLimit(1)
+          Text("(\(active.workspace))")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        } else {
+          Label("Main Conversation", systemImage: "bubble.left.and.text.bubble.right")
+            .font(.caption.bold())
+          Text("session: \(client.sessionId.prefix(18))")
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
         }
+        Spacer()
+        Picker("", selection: $vm.showTouchCanvas) {
+          Text("Chat").tag(false)
+          Text("AlienTouch").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 150)
+        .controlSize(.mini)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 7)
+      .background(Color.secondary.opacity(0.05))
+
+      Divider()
+
+      if vm.showTouchCanvas {
+        AlienHarnessADETouchRootView(store: vm.touchStore)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        VStack(spacing: 0) {
-          ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-              ForEach(client.messages) { msg in
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(msg.role.uppercased())
-                    .font(.caption2.bold())
-                    .foregroundStyle(msg.role == "user" ? Color.accentColor : Color.secondary)
-                  if !msg.reasoning.isEmpty && vm.showReasoning {
-                    Text(msg.reasoning)
-                      .font(.caption)
-                      .foregroundStyle(.secondary)
-                      .padding(6)
-                      .background(Color.secondary.opacity(0.1))
-                      .clipShape(RoundedRectangle(cornerRadius: 6))
-                  }
-                  Text(msg.content)
-                    .textSelection(.enabled)
-                    .font(.body)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.35))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-              }
-              ForEach(client.actionCards) { card in
-                actionCardView(card)
-              }
+        // Scrollable centered reading thread
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            ForEach(client.messages) { msg in
+              chatMessageBubble(msg)
             }
-            .padding(12)
+
+            if client.messages.count <= 2 {
+              starterChipsRow
+            }
+
+            ForEach(client.actionCards) { card in
+              actionCardView(card)
+            }
           }
-          Divider()
-          HStack(spacing: 8) {
-            TextField("Message agent, /command, or @file...", text: $vm.draftPrompt)
-              .textFieldStyle(.roundedBorder)
-              .onSubmit {
-                client.sendPrompt(vm.draftPrompt)
-                vm.draftPrompt = ""
+          .frame(maxWidth: 780, alignment: .leading)
+          .padding(.horizontal, 24)
+          .padding(.vertical, 18)
+          .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        // DSH-style Floating Composer Card
+        floatingComposer
+          .frame(maxWidth: 800)
+          .padding(.horizontal, 20)
+          .padding(.bottom, 14)
+          .frame(maxWidth: .infinity, alignment: .center)
+      }
+    }
+  }
+
+  private func chatMessageBubble(_ msg: ADEChatMessage) -> some View {
+    let isUser = (msg.role == "user")
+    let isSystem = (msg.role == "system")
+    return VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        if !isUser {
+          Image(systemName: isSystem ? "tray.and.arrow.down.fill" : "cpu.fill")
+            .font(.caption2)
+            .foregroundStyle(isSystem ? Color.orange : Color.accentColor)
+        }
+        Text(isUser ? "You" : (isSystem ? "Imported Session Context" : "\(catalog.currentProvider?.name ?? client.provider) · \(client.modelId)"))
+          .font(.caption2.bold())
+          .foregroundStyle(.secondary)
+      }
+
+      if !msg.reasoning.isEmpty && vm.showReasoning && !isUser {
+        VStack(alignment: .leading, spacing: 2) {
+          Label("Reasoning", systemImage: "brain.head.profile")
+            .font(.caption2.bold())
+            .foregroundStyle(.secondary)
+          Text(msg.reasoning)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+      }
+
+      Text(msg.content)
+        .textSelection(.enabled)
+        .font(isSystem ? .callout : .body)
+        .padding(12)
+        .frame(maxWidth: isUser ? 560 : .infinity, alignment: .leading)
+        .background(
+          isUser
+            ? Color.accentColor.opacity(0.14)
+            : (isSystem ? Color.orange.opacity(0.08) : Color.secondary.opacity(0.06))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12)
+            .stroke(
+              isUser
+                ? Color.accentColor.opacity(0.28)
+                : Color.secondary.opacity(0.14),
+              lineWidth: 1
+            )
+        )
+    }
+    .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+  }
+
+  private var starterChipsRow: some View {
+    HStack(spacing: 8) {
+      starterChip("/graph", label: "Explore CodeGraph", icon: "point.3.connected.trianglepath.dotted")
+      starterChip("/goal", label: "Start Goal Loop", icon: "flag.checkered")
+      starterChip("Summarize this workspace", label: "Summarize Repo", icon: "doc.text.magnifyingglass")
+      starterChip("/cost", label: "Token Ledger", icon: "chart.bar")
+    }
+    .padding(.top, 4)
+  }
+
+  private func starterChip(_ prompt: String, label: String, icon: String) -> some View {
+    Button {
+      vm.draftPrompt = prompt
+    } label: {
+      Label(label, systemImage: icon)
+        .font(.caption)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.09))
+        .clipShape(Capsule())
+    }
+    .buttonStyle(.plain)
+  }
+
+  private var triggerCandidates: [(label: String, detail: String, insert: String)] {
+    let trimmed = vm.draftPrompt
+    if trimmed.hasPrefix("/") {
+      let q = String(trimmed.dropFirst()).lowercased()
+      let source = client.commands.isEmpty
+        ? [
+            ADECommandItem(name: "/graph", description: "Explore CodeGraph", source: "builtin"),
+            ADECommandItem(name: "/goal", description: "Start bounded goal loop", source: "builtin"),
+            ADECommandItem(name: "/compact", description: "Compact session context", source: "builtin"),
+            ADECommandItem(name: "/cost", description: "Token & cache ledger", source: "builtin"),
+          ]
+        : client.commands
+      return source
+        .filter { q.isEmpty || $0.name.lowercased().contains(q) }
+        .prefix(5)
+        .map { ($0.name, $0.description, $0.name + " ") }
+    }
+    if let atIdx = trimmed.lastIndex(of: "@") {
+      let q = String(trimmed[trimmed.index(after: atIdx)...]).lowercased()
+      return client.workspaceFiles
+        .filter { q.isEmpty || $0.lowercased().contains(q) }
+        .prefix(5)
+        .map { ("@\($0)", "workspace file", String(trimmed[..<atIdx]) + "@\($0) ") }
+    }
+    return []
+  }
+
+  private var floatingComposer: some View {
+    VStack(spacing: 6) {
+      let cands = triggerCandidates
+      if !cands.isEmpty {
+        VStack(alignment: .leading, spacing: 2) {
+          ForEach(Array(cands.enumerated()), id: \.offset) { _, cand in
+            Button {
+              vm.draftPrompt = cand.insert
+            } label: {
+              HStack {
+                Text(cand.label)
+                  .font(.system(.caption, design: .monospaced).bold())
+                Text(cand.detail)
+                  .font(.caption2)
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                Spacer()
               }
-            Button("Send") {
+              .padding(.horizontal, 10)
+              .padding(.vertical, 4)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(6)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
+      }
+
+      VStack(spacing: 8) {
+        TextField("Ask anything, type / for commands, or @ to reference files...", text: $vm.draftPrompt, axis: .vertical)
+          .textFieldStyle(.plain)
+          .lineLimit(1...5)
+          .font(.body)
+          .onSubmit {
+            client.sendPrompt(vm.draftPrompt)
+            vm.draftPrompt = ""
+          }
+
+        HStack(spacing: 10) {
+          Picker("Mode", selection: $client.activeMode) {
+            Text("Plan").tag("plan")
+            Text("Act").tag("act")
+            Text("Arch").tag("architect")
+            Text("Rev").tag("review")
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .frame(width: 190)
+          .controlSize(.small)
+
+          Button {
+            openModelsSheet()
+          } label: {
+            Text(catalog.config.model)
+              .font(.caption2.monospaced())
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3)
+              .background(Color.secondary.opacity(0.12))
+              .clipShape(Capsule())
+          }
+          .buttonStyle(.plain)
+
+          Toggle("Thinking", isOn: $vm.showReasoning)
+            .controlSize(.mini)
+            .font(.caption2)
+
+          Spacer()
+
+          if client.busy {
+            Button("Stop") {
+              client.sendCommand(type: "abort")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          } else {
+            Button {
               client.sendPrompt(vm.draftPrompt)
               vm.draftPrompt = ""
+            } label: {
+              Label("Send", systemImage: "paperplane.fill")
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(vm.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
-          .padding(10)
         }
       }
+      .padding(12)
+      .background(.regularMaterial)
+      .clipShape(RoundedRectangle(cornerRadius: 14))
+      .overlay(
+        RoundedRectangle(cornerRadius: 14)
+          .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
+      )
+      .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
     }
   }
 
   private func actionCardView(_ card: ADEActionCard) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Text(card.tool.uppercased()).font(.caption2.bold())
-        Text(card.risk).font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+        Label(card.tool.uppercased(), systemImage: "bolt.shield.fill")
+          .font(.caption2.bold())
+        Text(card.risk)
+          .font(.caption2)
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
           .background(card.risk == "high" || card.risk == "critical" ? Color.red.opacity(0.2) : Color.blue.opacity(0.15))
           .clipShape(Capsule())
         Spacer()
-        Text(card.status).font(.caption.bold()).foregroundStyle(.secondary)
+        Text(card.status.uppercased())
+          .font(.caption2.bold())
+          .foregroundStyle(.secondary)
       }
       Text(card.title).font(.callout)
       if card.status == "pending" {
@@ -489,37 +761,123 @@ public struct ADEDesktopView: View {
         }
       }
     }
-    .padding(10)
+    .padding(12)
     .background(.ultraThinMaterial)
-    .clipShape(RoundedRectangle(cornerRadius: 8))
-    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
   }
 
-  private var rightInspector: some View {
-    VStack(spacing: 0) {
-      Picker("", selection: $vm.rightTab) {
-        Text("Diff").tag("Diff")
-        Text("CodeGraph").tag("CodeGraph")
-        Text("Goal").tag("Goal")
+  // MARK: - Right Column: DSH-Style Right Dock Sidebar
+
+  private var rightDockSidebar: some View {
+    let tabs = [
+      ("Files", "Files", "folder"),
+      ("Terminal", "Term", "terminal"),
+      ("CodeGraph", "Graph", "point.3.connected.trianglepath.dotted"),
+      ("Goal", "Goal", "flag.checkered"),
+      ("Team", "Team", "person.3"),
+      ("Plugins", "Exts", "puzzlepiece.extension"),
+    ]
+    return VStack(spacing: 0) {
+      HStack(spacing: 2) {
+        ForEach(tabs, id: \.0) { id, label, icon in
+          Button {
+            vm.rightTab = id
+          } label: {
+            VStack(spacing: 2) {
+              Image(systemName: icon).font(.system(size: 11))
+              Text(label).font(.system(size: 9, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(vm.rightTab == id ? Color.accentColor.opacity(0.20) : Color.clear)
+            .foregroundStyle(vm.rightTab == id ? Color.accentColor : Color.secondary)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+          }
+          .buttonStyle(.plain)
+          .help(id)
+        }
       }
-      .pickerStyle(.segmented)
-      .padding(8)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 5)
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 8) {
-          if vm.rightTab == "CodeGraph" {
+          switch vm.rightTab {
+          case "Files":
+            ForEach(client.workspaceFiles, id: \.self) { file in
+              HStack(spacing: 6) {
+                Image(systemName: "doc.text").font(.caption2).foregroundStyle(.secondary)
+                Text(file).font(.system(.caption, design: .monospaced)).lineLimit(1)
+                Spacer()
+              }
+            }
+          case "Terminal":
+            ForEach(Array(client.terminalLines.enumerated()), id: \.offset) { _, line in
+              Text(line)
+                .font(.system(.caption2, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !client.toolLog.isEmpty {
+              Divider()
+              Text("Tool Activity").font(.caption.bold())
+              ForEach(Array(client.toolLog.enumerated()), id: \.offset) { _, entry in
+                Text(entry).font(.system(.caption2, design: .monospaced))
+              }
+            }
+          case "CodeGraph":
             Text("CodeGraph Explorer (/graph)").font(.caption.bold())
-            Text("Backed by Pure-Alien db.graph in alien-harness.").font(.caption).foregroundStyle(.secondary)
-            Text("Symbols | Callers | Blast Radius | Audit").font(.system(.caption, design: .monospaced))
-          } else if vm.rightTab == "Goal" {
+            Text("Backed by Pure-Alien db.graph in alien-harness.").font(.caption2).foregroundStyle(.secondary)
+            Text("Symbols | Callers | Blast Radius | Audit").font(.system(.caption2, design: .monospaced))
+            Button("Run /graph audit") {
+              client.sendPrompt("/graph audit")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          case "Goal":
             Text("Goal: \(client.goal.goalId)").font(.caption.bold())
             ProgressView(value: client.goal.percent, total: 100)
-            Text("Round \(client.goal.round)/\(client.goal.maxRounds) | Checks \(client.goal.checksPassed)/\(client.goal.checksRequired)")
-              .font(.caption)
-            Text("Status: \(client.goal.status)").font(.caption).foregroundStyle(.secondary)
-          } else {
-            Text("Code & Diff Viewer").font(.caption.bold())
-            Text("Clean-room Pure-Alien leaf modules ready.").font(.caption).foregroundStyle(.secondary)
+            Text("Round \(client.goal.round)/\(client.goal.maxRounds) · Checks \(client.goal.checksPassed)/\(client.goal.checksRequired)")
+              .font(.caption2)
+            Text("Status: \(client.goal.status)").font(.caption2).foregroundStyle(.secondary)
+          case "Team":
+            ForEach(client.lanes) { lane in
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(lane.role).font(.caption.bold())
+                  Text(lane.model).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(lane.state)
+                  .font(.caption2)
+                  .padding(.horizontal, 6)
+                  .padding(.vertical, 2)
+                  .background(Color.secondary.opacity(0.14))
+                  .clipShape(Capsule())
+              }
+            }
+          case "Plugins":
+            ForEach(client.plugins) { plugin in
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(plugin.title).font(.caption.bold())
+                  Text("\(plugin.slot) · \(plugin.tier)\(plugin.core ? " · core" : "")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                  get: { plugin.enabled },
+                  set: { _ in client.togglePlugin(id: plugin.id) }
+                ))
+                .labelsHidden()
+                .disabled(plugin.core && plugin.enabled)
+                .controlSize(.mini)
+              }
+            }
+          default:
+            EmptyView()
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -528,48 +886,7 @@ public struct ADEDesktopView: View {
     }
   }
 
-  private var bottomDrawer: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Picker("", selection: $vm.bottomTab) {
-          Text("Team").tag("Team")
-          Text("Tools").tag("Tools")
-          Text("Terminal").tag("Terminal")
-        }
-        .pickerStyle(.segmented)
-        .frame(width: 240)
-        Spacer()
-        Toggle("Reasoning", isOn: $vm.showReasoning).controlSize(.mini)
-      }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      Divider()
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 4) {
-          if vm.bottomTab == "Team" {
-            ForEach(client.lanes) { lane in
-              HStack {
-                Text(lane.role).font(.caption.bold())
-                Text(lane.model).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                Spacer()
-                Text(lane.state).font(.caption2)
-              }
-            }
-          } else if vm.bottomTab == "Tools" {
-            ForEach(Array(client.toolLog.enumerated()), id: \.offset) { _, entry in
-              Text(entry).font(.system(.caption, design: .monospaced))
-            }
-          } else {
-            ForEach(Array(client.terminalLines.enumerated()), id: \.offset) { _, line in
-              Text(line).font(.system(.caption, design: .monospaced))
-            }
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-      }
-    }
-  }
+  // MARK: - Bottom Status Bar
 
   private var statusBar: some View {
     HStack(spacing: 16) {
@@ -577,6 +894,7 @@ public struct ADEDesktopView: View {
       Text("agent=\(client.busy ? "busy" : "idle")")
       Text("model=\(client.provider)/\(client.modelId)")
       Spacer()
+      Text("sessions=\(sessionStore.sessions.count)")
       Text("commands=\(client.commands.count)")
       Text("invalid=\(client.invalidEventCount)")
       Text(String(format: "cost=$%.4f", client.totalCostUsd))
@@ -589,13 +907,17 @@ public struct ADEDesktopView: View {
     .background(.bar)
   }
 
+  // MARK: - Modal Sheets
+
   private var commandPaletteSheet: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("Command Palette").font(.headline)
       TextField("Type a command...", text: $vm.paletteQuery)
         .textFieldStyle(.roundedBorder)
       List(client.commands.filter {
-        vm.paletteQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(vm.paletteQuery) || $0.description.localizedCaseInsensitiveContains(vm.paletteQuery)
+        vm.paletteQuery.isEmpty
+          || $0.name.localizedCaseInsensitiveContains(vm.paletteQuery)
+          || $0.description.localizedCaseInsensitiveContains(vm.paletteQuery)
       }) { cmd in
         Button {
           client.sendPrompt(cmd.name)
@@ -722,7 +1044,9 @@ public struct ADEDesktopView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-              Text("API Key Override (\(envKey), session-only; leave blank to use env)").font(.caption).foregroundStyle(.secondary)
+              Text("API Key Override (\(envKey), session-only; leave blank to use env)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
               SecureField("Optional API key override...", text: $vm.draftApiKey)
                 .textFieldStyle(.roundedBorder)
             }

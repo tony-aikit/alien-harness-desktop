@@ -12,6 +12,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   private let sessionStore: SessionStore
   private let harnessPath: String?
   private let verifyWindow: Bool
+  private let snapshotPath: String?
 
   init(
     client: HarnessRpcClient,
@@ -19,7 +20,8 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     catalog: ModelCatalogStore,
     sessionStore: SessionStore,
     harnessPath: String?,
-    verifyWindow: Bool
+    verifyWindow: Bool,
+    snapshotPath: String? = nil
   ) {
     self.client = client
     self.vm = vm
@@ -27,6 +29,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     self.sessionStore = sessionStore
     self.harnessPath = harnessPath
     self.verifyWindow = verifyWindow
+    self.snapshotPath = snapshotPath
     super.init()
   }
 
@@ -39,12 +42,28 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     NSApplication.shared.activate(ignoringOtherApps: true)
 
     if verifyWindow {
+      win.contentView?.layoutSubtreeIfNeeded()
+      RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+      var snapshotSaved = false
+      if let sp = snapshotPath, let cv = win.contentView {
+        cv.layoutSubtreeIfNeeded()
+        if let rep = cv.bitmapImageRepForCachingDisplay(in: cv.bounds) {
+          cv.cacheDisplay(in: cv.bounds, to: rep)
+          if let png = rep.representation(using: .png, properties: [:]) {
+            do {
+              try png.write(to: URL(fileURLWithPath: sp))
+              snapshotSaved = true
+            } catch {}
+          }
+        }
+      }
       let vis = win.isVisible && win.frame.width >= 960 && win.frame.height >= 600
       let payload: [String: Any] = [
         "windowVisible": vis,
         "width": Int(win.frame.width),
         "height": Int(win.frame.height),
         "title": win.title,
+        "snapshotSaved": snapshotSaved,
       ]
       if let d = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
          let s = String(data: d, encoding: .utf8) {
@@ -154,6 +173,7 @@ enum AlienHarnessADEntry {
     }
 
     let verifyWin = args.contains("--verify-window")
+    let snapshotPath = flagValue("--snapshot", in: args)
     let harness = explicitHarness ?? (FileManager.default.isExecutableFile(atPath: defaultHarness) ? defaultHarness : nil)
     let cliProvider = flagValue("--provider", in: args)
     let cliModel = flagValue("--model", in: args)
@@ -178,7 +198,8 @@ enum AlienHarnessADEntry {
         catalog: catalog,
         sessionStore: sessionStore,
         harnessPath: harness,
-        verifyWindow: verifyWin
+        verifyWindow: verifyWin,
+        snapshotPath: snapshotPath
       )
       app.delegate = delegate
       withExtendedLifetime(delegate) {
