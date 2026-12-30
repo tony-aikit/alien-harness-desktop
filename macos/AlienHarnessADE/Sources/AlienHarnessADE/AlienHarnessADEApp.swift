@@ -561,8 +561,12 @@ enum AlienHarnessADEntry {
     let mcpCost = offlineRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"alien_harness_prompt\",\"arguments\":{\"prompt\":\"/cost\"}}}")
     let missingKeyAcpOk = (acpNoKey.responses.first?.contains("missing ADE_NONEXISTENT_SMOKE_KEY") == true)
       && (acpNoKey.responses.first?.contains("Dispatched durable task") == false)
-    let offlineCostOk = (mcpCost.responses.first?.contains("isError\":false") == true)
-      && (mcpCost.responses.first?.contains("missing ADE_NONEXISTENT_SMOKE_KEY") == false)
+    let mcpCostText = mcpCost.responses.first ?? ""
+    let offlineCostOk = (mcpCostText.contains("\"isError\":false") == true)
+      && (mcpCostText.contains("missing ADE_NONEXISTENT_SMOKE_KEY") == false)
+      && (mcpCostText.contains("Harness error") == false)
+      && (mcpCostText.contains("--live-llm requires") == false)
+      && (mcpCostText.contains("turns") || mcpCostText.contains("Cost") || mcpCostText.contains("tokens"))
 
     // 3. Parallel live loopback servers (ACP TCP + MCP Streamable HTTP)
     let mgr = ProtocolServerManager(router: liveRouter)
@@ -868,7 +872,7 @@ enum AlienHarnessADEntry {
       liveClient.disconnect()
     }
 
-    // Missing-key guard check (must NOT dispatch to offline builder-1 stub)
+    // Missing-key guard check (must stay connected in local-only mode, run /cost cleanly, and NOT dispatch /goal to offline builder-1 stub)
     let noKeyClient = HarnessRpcClient(workspacePath: workspace)
     noKeyClient.connect(
       harnessPath: harnessPath,
@@ -880,9 +884,27 @@ enum AlienHarnessADEntry {
       apiKeyOverride: nil,
       mode: "plan"
     )
+    for _ in 0..<20 {
+      if noKeyClient.commands.count > 0 { break }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    let localConnectedOk = noKeyClient.connected && !noKeyClient.liveLlmEnabled && noKeyClient.commands.count > 0
+    noKeyClient.sendPrompt("/cost")
+    for _ in 0..<20 {
+      if let last = noKeyClient.messages.last, last.role == "assistant",
+         (last.content.contains("Cost") || last.content.contains("Session") || last.content.contains("turns")) {
+        break
+      }
+      try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    let costReply = noKeyClient.messages.last?.content ?? ""
+    let localCostOk = !costReply.contains("Harness error")
+      && (costReply.contains("Cost") || costReply.contains("Session") || costReply.contains("turns"))
     noKeyClient.sendPrompt("/goal test missing key")
     let noKeyReply = noKeyClient.messages.last?.content ?? ""
-    let missingKeyGuardOk = !noKeyClient.liveLlmEnabled
+    let missingKeyGuardOk = localConnectedOk
+      && localCostOk
+      && !noKeyClient.liveLlmEnabled
       && noKeyReply.contains("ADE_NONEXISTENT_TEST_KEY")
       && !noKeyReply.contains("Dispatched durable task")
       && noKeyClient.goal.status == "awaiting-key"

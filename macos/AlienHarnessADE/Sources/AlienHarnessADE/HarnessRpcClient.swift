@@ -226,6 +226,8 @@ public final class HarnessRpcClient {
 
   private var process: Process?
   private var stdinHandle: FileHandle?
+  private var stdoutHandle: FileHandle?
+  private var stderrHandle: FileHandle?
   private var stdoutBuffer: String = ""
   private var reqCounter: Int = 0
   private var lastHarnessPath: String?
@@ -314,13 +316,13 @@ public final class HarnessRpcClient {
       "--api-dialect", effDialect,
       "--workspace", workspacePath,
     ]
-    if !effBase.isEmpty {
-      args.append(contentsOf: ["--api-base", effBase])
-    }
-    if !effEnv.isEmpty {
-      args.append(contentsOf: ["--api-key-env", effEnv])
-    }
     if enableLive {
+      if !effBase.isEmpty {
+        args.append(contentsOf: ["--api-base", effBase])
+      }
+      if !effEnv.isEmpty {
+        args.append(contentsOf: ["--api-key-env", effEnv])
+      }
       args.append("--live-llm")
     }
     if Self.isWritableMode(effMode) {
@@ -345,7 +347,10 @@ public final class HarnessRpcClient {
 
     outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
       let chunk = handle.availableData
-      if chunk.isEmpty { return }
+      if chunk.isEmpty {
+        handle.readabilityHandler = nil
+        return
+      }
       if let text = String(data: chunk, encoding: .utf8) {
         Task { @MainActor in
           self?.ingestStdout(text)
@@ -355,7 +360,10 @@ public final class HarnessRpcClient {
 
     errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
       let chunk = handle.availableData
-      if chunk.isEmpty { return }
+      if chunk.isEmpty {
+        handle.readabilityHandler = nil
+        return
+      }
       if let text = String(data: chunk, encoding: .utf8) {
         let masked = ADESecretMasker.mask(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !masked.isEmpty else { return }
@@ -375,6 +383,10 @@ public final class HarnessRpcClient {
     proc.terminationHandler = { [weak self] terminated in
       Task { @MainActor in
         guard let self = self, self.process === terminated else { return }
+        self.stdoutHandle?.readabilityHandler = nil
+        self.stderrHandle?.readabilityHandler = nil
+        self.stdoutHandle = nil
+        self.stderrHandle = nil
         self.process = nil
         self.stdinHandle = nil
         self.connected = false
@@ -387,6 +399,8 @@ public final class HarnessRpcClient {
       try proc.run()
       self.process = proc
       self.stdinHandle = inPipe.fileHandleForWriting
+      self.stdoutHandle = outPipe.fileHandleForReading
+      self.stderrHandle = errPipe.fileHandleForReading
       self.connected = true
       self.lastError = ""
       let modeTag = enableLive ? "live-llm" : "local-only"
@@ -461,10 +475,16 @@ public final class HarnessRpcClient {
 
   public func disconnect() {
     let oldProc = process
+    let oldIn = stdinHandle
+    stdoutHandle?.readabilityHandler = nil
+    stderrHandle?.readabilityHandler = nil
+    stdoutHandle = nil
+    stderrHandle = nil
     process = nil
     stdinHandle = nil
     connected = false
     busy = false
+    try? oldIn?.close()
     if let proc = oldProc, proc.isRunning {
       proc.terminate()
     }

@@ -452,18 +452,16 @@ public final class DualProtocolRouter: @unchecked Sendable {
       "--api-dialect", cfg.apiDialect,
       "--workspace", workspacePath,
     ]
-    if !cfg.apiBase.isEmpty {
-      args.append(contentsOf: ["--api-base", cfg.apiBase])
-    }
-    if !cfg.apiKeyEnv.isEmpty {
-      args.append(contentsOf: ["--api-key-env", cfg.apiKeyEnv])
-    }
     var envOverrides: [String: String] = [:]
     if !isLocalSlash && !effectiveKey.isEmpty {
-      args.append("--live-llm")
+      if !cfg.apiBase.isEmpty {
+        args.append(contentsOf: ["--api-base", cfg.apiBase])
+      }
       if !cfg.apiKeyEnv.isEmpty {
+        args.append(contentsOf: ["--api-key-env", cfg.apiKeyEnv])
         envOverrides[cfg.apiKeyEnv] = effectiveKey
       }
+      args.append("--live-llm")
     }
 
     let reqLine = jsonString(["id": "1", "type": "prompt", "message": promptToSend]) + "\n"

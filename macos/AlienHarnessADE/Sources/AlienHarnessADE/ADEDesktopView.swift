@@ -1183,6 +1183,12 @@ public struct ADEDesktopView: View {
               }
               SecureField(envSet ? "Configured (enter new key to replace)..." : "Enter \(envKey)...", text: $vm.draftApiKey)
                 .textFieldStyle(.roundedBorder)
+              let pendingKeyLen = vm.draftApiKey.trimmingCharacters(in: .whitespacesAndNewlines).count
+              if pendingKeyLen > 0 {
+                Text("Ready to save (\(pendingKeyLen) chars) to ~/.config/alien-harness-desktop/secrets.json (0600)")
+                  .font(.caption2)
+                  .foregroundStyle(.green)
+              }
             }
 
             TextField("Filter models...", text: $vm.modelSearch)
@@ -1239,6 +1245,9 @@ public struct ADEDesktopView: View {
             apiKeyEnv: catalog.config.apiKeyEnv,
             apiKeyOverride: effectiveKey.isEmpty ? nil : effectiveKey
           )
+          if client.liveLlmEnabled {
+            client.terminalLines.append("[config] saved provider=\(catalog.config.provider)/\(catalog.config.model) live-llm=enabled")
+          }
           vm.draftApiKey = ""
           vm.showModelsSheet = false
         }
