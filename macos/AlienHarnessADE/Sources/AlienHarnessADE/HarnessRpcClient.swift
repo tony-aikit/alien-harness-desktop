@@ -1,18 +1,53 @@
 import Foundation
 import Observation
 
+public struct ADEToolCallStep: Identifiable, Sendable {
+  public let id: String
+  public let name: String
+  public var argsSummary: String
+  public var status: String // "running", "ok", "error"
+  public var output: String
+
+  public init(id: String, name: String, argsSummary: String = "", status: String = "running", output: String = "") {
+    self.id = id
+    self.name = name
+    self.argsSummary = argsSummary
+    self.status = status
+    self.output = output
+  }
+}
+
 public struct ADEChatMessage: Identifiable, Sendable {
   public let id: UUID
   public let role: String
   public var content: String
   public var reasoning: String
+  public var toolCalls: [ADEToolCallStep]
+  public var modelLabel: String
+  public var turnCostUsd: Double
+  public var turnCachePct: Int
+  public var isStreaming: Bool
   public let timestamp: Date
 
-  public init(role: String, content: String, reasoning: String = "") {
+  public init(
+    role: String,
+    content: String,
+    reasoning: String = "",
+    toolCalls: [ADEToolCallStep] = [],
+    modelLabel: String = "",
+    turnCostUsd: Double = 0.0,
+    turnCachePct: Int = 0,
+    isStreaming: Bool = false
+  ) {
     self.id = UUID()
     self.role = role
     self.content = content
     self.reasoning = reasoning
+    self.toolCalls = toolCalls
+    self.modelLabel = modelLabel
+    self.turnCostUsd = turnCostUsd
+    self.turnCachePct = turnCachePct
+    self.isStreaming = isStreaming
     self.timestamp = Date()
   }
 }
@@ -88,11 +123,19 @@ public enum ADESecretMasker {
       || a == 46 || a == 95 || a == 45
   }
 
+  private static func isAlnum(_ c: Character) -> Bool {
+    guard let a = c.asciiValue else { return false }
+    return (a >= 65 && a <= 90)
+      || (a >= 97 && a <= 122)
+      || (a >= 48 && a <= 57)
+  }
+
   private static func maskPrefix(_ text: String, prefix: String, replacement: String) -> String {
     var result = ""
     var idx = text.startIndex
     while idx < text.endIndex {
-      if text[idx...].hasPrefix(prefix) {
+      let atWordBoundary = (idx == text.startIndex) || !isAlnum(text[text.index(before: idx)])
+      if atWordBoundary && text[idx...].hasPrefix(prefix) {
         let tokStart = text.index(idx, offsetBy: prefix.count)
         var tokEnd = tokStart
         while tokEnd < text.endIndex && isTokenChar(text[tokEnd]) {
@@ -192,13 +235,7 @@ public final class HarnessRpcClient {
   public var totalCacheReadTokens: Int = 0
   public var cacheHitPct: Int = 0
 
-  public var messages: [ADEChatMessage] = [
-    ADEChatMessage(
-      role: "assistant",
-      content: "Alien Harness ADE connected over Pure-Alien JSONL RPC. Type a message, `/` for commands, or `@` for workspace files.",
-      reasoning: "Initialized clean-room ADE shell with AGUL Desktop IR (13 panes, 6 scoped keybindings)."
-    )
-  ]
+  public var messages: [ADEChatMessage] = []
   public var actionCards: [ADEActionCard] = []
   public var plugins: [ADEPluginItem] = [
     ADEPluginItem(id: "files", title: "Workspace Files", slot: "left", core: true, tier: "read", enabled: true, contract: "workspace-files"),
@@ -662,11 +699,22 @@ public final class HarnessRpcClient {
         totalOutputTokens += outTok
         totalCacheReadTokens += cacheR
         totalCostUsd += turnCost
+        let turnCache = agulKernel.computeCacheHitPct(inputTokens: inTok, cacheReadTokens: cacheR)
         cacheHitPct = agulKernel.computeCacheHitPct(inputTokens: totalInputTokens, cacheReadTokens: totalCacheReadTokens)
+        if let lastIdx = messages.indices.last, messages[lastIdx].role == "assistant" {
+          messages[lastIdx].isStreaming = false
+          messages[lastIdx].turnCostUsd = turnCost
+          messages[lastIdx].turnCachePct = turnCache
+          if messages[lastIdx].modelLabel.isEmpty {
+            messages[lastIdx].modelLabel = "\(provider)/\(modelId)"
+          }
+        }
         if goal.status == "running" {
           goal.checksPassed = min(goal.checksRequired, goal.checksPassed + 1)
           goal.spentMicroUsd = Int((totalCostUsd * 1_000_000.0).rounded())
         }
+      } else if let lastIdx = messages.indices.last, messages[lastIdx].role == "assistant" {
+        messages[lastIdx].isStreaming = false
       }
     case .chatStream:
       if let ame = obj?["assistantMessageEvent"] as? [String: Any],
@@ -674,9 +722,10 @@ public final class HarnessRpcClient {
         let masked = ADESecretMasker.mask(delta)
         if !expectingNewAssistantBubble && messages.last?.role == "assistant" {
           messages[messages.count - 1].content.append(masked)
+          messages[messages.count - 1].isStreaming = true
         } else {
           expectingNewAssistantBubble = false
-          messages.append(ADEChatMessage(role: "assistant", content: masked))
+          messages.append(ADEChatMessage(role: "assistant", content: masked, modelLabel: "\(provider)/\(modelId)", isStreaming: true))
         }
       }
     case .chatReasoning:
@@ -685,15 +734,48 @@ public final class HarnessRpcClient {
         let masked = ADESecretMasker.mask(delta)
         if !expectingNewAssistantBubble && messages.last?.role == "assistant" {
           messages[messages.count - 1].reasoning.append(masked)
+          messages[messages.count - 1].isStreaming = true
         } else {
           expectingNewAssistantBubble = false
-          messages.append(ADEChatMessage(role: "assistant", content: "", reasoning: masked))
+          messages.append(ADEChatMessage(role: "assistant", content: "", reasoning: masked, modelLabel: "\(provider)/\(modelId)", isStreaming: true))
         }
       }
     case .toolActivity:
       let tn = (obj?["toolName"] as? String) ?? "tool"
       let ev = (obj?["type"] as? String) ?? "tool"
+      let cid = (obj?["toolCallId"] as? String) ?? "\(tn)-\(toolLog.count)"
       toolLog.append("[\(ev)] \(tn)")
+      if ev == "tool_execution_start" {
+        var argsSummary = ""
+        if let argsObj = obj?["args"] as? [String: Any],
+           let d = try? JSONSerialization.data(withJSONObject: argsObj, options: [.sortedKeys, .withoutEscapingSlashes]),
+           let s = String(data: d, encoding: .utf8) {
+          argsSummary = ADESecretMasker.mask(s.count > 140 ? String(s.prefix(140)) + "..." : s)
+        }
+        let step = ADEToolCallStep(id: cid, name: tn, argsSummary: argsSummary, status: "running", output: "")
+        if !expectingNewAssistantBubble && messages.last?.role == "assistant" {
+          messages[messages.count - 1].toolCalls.append(step)
+          messages[messages.count - 1].isStreaming = true
+        } else {
+          expectingNewAssistantBubble = false
+          messages.append(ADEChatMessage(role: "assistant", content: "", toolCalls: [step], modelLabel: "\(provider)/\(modelId)", isStreaming: true))
+        }
+      } else if ev == "tool_execution_end", let lastIdx = messages.indices.last, messages[lastIdx].role == "assistant" {
+        let isErr = (obj?["isError"] as? Bool) ?? false
+        var outText = ""
+        if let resObj = obj?["result"] as? [String: Any],
+           let contentArr = resObj["content"] as? [[String: Any]],
+           let firstText = contentArr.compactMap({ $0["text"] as? String }).first {
+          outText = ADESecretMasker.mask(firstText.count > 2000 ? String(firstText.prefix(2000)) + "\n..." : firstText)
+        }
+        if let tIdx = messages[lastIdx].toolCalls.firstIndex(where: { $0.id == cid }) {
+          messages[lastIdx].toolCalls[tIdx].status = isErr ? "error" : "ok"
+          messages[lastIdx].toolCalls[tIdx].output = outText
+        } else if let tIdx = messages[lastIdx].toolCalls.lastIndex(where: { $0.name == tn && $0.status == "running" }) {
+          messages[lastIdx].toolCalls[tIdx].status = isErr ? "error" : "ok"
+          messages[lastIdx].toolCalls[tIdx].output = outText
+        }
+      }
     case .approvalModal:
       let cid = (obj?["id"] as? String) ?? UUID().uuidString
       let tool = (obj?["toolName"] as? String) ?? "exec"

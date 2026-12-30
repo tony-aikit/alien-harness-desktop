@@ -26,6 +26,10 @@ public final class ADEViewModel {
   public var draftDialect = "openai"
   public var draftApiKey = ""
   public var showReasoning = true
+  public var expandedThinkingIds: Set<UUID> = []
+  public var expandedToolIds: Set<String> = []
+  public var copiedMessageId: UUID? = nil
+  public var showSessionPopover = false
   public var touchStore = AlienHarnessADETouchStore()
 
   public init() {}
@@ -293,18 +297,23 @@ public struct ADEDesktopView: View {
 
   private func startNewChat() {
     sessionStore.selectedSessionId = nil
-    let readyNote = client.liveLlmEnabled
-      ? "Live LLM is ready on \(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model). Type a message, `/` for commands, or `@` for workspace files."
-      : "New conversation started on \(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model). Configure \(client.apiKeyEnv) in the banner above to enable live LLM responses, or run local commands like `/graph audit`, `/map`, `/fleet`, or `/cost`."
-    client.messages = [
-      ADEChatMessage(
-        role: "assistant",
-        content: readyNote,
-        reasoning: client.liveLlmEnabled
-          ? "Ready for live --live-llm RPC turns against alien-harness."
-          : "Connected in local-only mode; waiting for \(client.apiKeyEnv)."
-      )
-    ]
+    client.messages = []
+    vm.expandedThinkingIds.removeAll()
+    vm.expandedToolIds.removeAll()
+  }
+
+  private func copySessionMarkdown() {
+    var parts: [String] = ["# Alien Harness ADE Session", ""]
+    for m in client.messages {
+      parts.append("## \(m.role.capitalized)")
+      if !m.reasoning.isEmpty {
+        parts.append("> Thinking: \(m.reasoning)")
+      }
+      parts.append(m.content)
+      parts.append("")
+    }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(parts.joined(separator: "\n"), forType: .string)
   }
 
   private func submitDraftPrompt() {
@@ -541,8 +550,9 @@ public struct ADEDesktopView: View {
   // MARK: - Center Column: DSH-Style Main Chat Stage & Floating Composer
 
   private var centerChatStage: some View {
-    VStack(spacing: 0) {
-      // Conversation sub-header
+    let wsName = URL(fileURLWithPath: client.workspacePath).lastPathComponent
+    return VStack(spacing: 0) {
+      // Minimal DSH Conversation Header
       HStack(spacing: 10) {
         if let active = sessionStore.selectedSession {
           Image(systemName: active.source.sfSymbol)
@@ -551,28 +561,45 @@ public struct ADEDesktopView: View {
           Text(active.title)
             .font(.caption.bold())
             .lineLimit(1)
-          Text("(\(active.workspace))")
+          Text(active.workspace)
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.10))
+            .clipShape(Capsule())
         } else {
-          Label("Main Conversation", systemImage: "bubble.left.and.text.bubble.right")
+          Label("New Conversation", systemImage: "bubble.left.and.text.bubble.right")
             .font(.caption.bold())
-          Text("session: \(client.sessionId.prefix(18))")
-            .font(.caption2.monospaced())
-            .foregroundStyle(.secondary)
+          if client.sessionId != "disconnected" {
+            Text(String(client.sessionId.prefix(16)))
+              .font(.system(.caption2, design: .monospaced))
+              .foregroundStyle(.tertiary)
+          }
         }
         Spacer()
+        Button {
+          vm.showSessionPopover.toggle()
+        } label: {
+          Image(systemName: "info.circle")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help("Session Details & Actions")
+        .popover(isPresented: $vm.showSessionPopover, arrowEdge: .bottom) {
+          sessionInfoPopover
+        }
         Picker("", selection: $vm.showTouchCanvas) {
           Text("Chat").tag(false)
           Text("AlienTouch").tag(true)
         }
         .pickerStyle(.segmented)
-        .frame(width: 150)
+        .frame(width: 148)
         .controlSize(.mini)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 7)
-      .background(Color.secondary.opacity(0.05))
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .background(Color.secondary.opacity(0.04))
 
       Divider()
 
@@ -596,7 +623,7 @@ public struct ADEDesktopView: View {
           .tint(.orange)
           .controlSize(.small)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
         Divider()
@@ -620,7 +647,7 @@ public struct ADEDesktopView: View {
           }
           .buttonStyle(.borderless)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .background(Color.red.opacity(0.10))
         Divider()
@@ -630,118 +657,254 @@ public struct ADEDesktopView: View {
         AlienHarnessADETouchRootView(store: vm.touchStore)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        // Scrollable centered reading thread
-        ScrollView {
-          VStack(alignment: .leading, spacing: 14) {
-            ForEach(client.messages) { msg in
-              chatMessageBubble(msg)
+        // Auto-scrolling DSH editorial thread or Welcome Hero
+        if client.messages.isEmpty && client.actionCards.isEmpty {
+          ADEEmptyChatHero(
+            workspaceName: wsName,
+            modelLabel: "\(catalog.currentProvider?.name ?? client.provider) · \(client.modelId)",
+            agulPureAlien: client.agulKernel.isPureAlienActive,
+            liveLlmReady: client.liveLlmEnabled,
+            onSelectStarter: { prompt in
+              vm.draftPrompt = prompt
+              submitDraftPrompt()
             }
+          )
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          ScrollViewReader { proxy in
+            ScrollView {
+              VStack(alignment: .leading, spacing: 20) {
+                ForEach(Array(client.messages.enumerated()), id: \.element.id) { idx, msg in
+                  chatMessageBubble(msg, index: idx)
+                }
 
-            if client.messages.count <= 2 {
-              starterChipsRow
+                ForEach(client.actionCards) { card in
+                  actionCardView(card)
+                }
+
+                Color.clear
+                  .frame(height: 4)
+                  .id("chat-bottom")
+              }
+              .frame(maxWidth: 800, alignment: .leading)
+              .padding(.horizontal, 28)
+              .padding(.vertical, 22)
+              .frame(maxWidth: .infinity, alignment: .center)
             }
-
-            ForEach(client.actionCards) { card in
-              actionCardView(card)
+            .onChange(of: client.messages.count) { _, _ in
+              withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
+              }
+            }
+            .onChange(of: client.messages.last?.content.count ?? 0) { _, _ in
+              proxy.scrollTo("chat-bottom", anchor: .bottom)
             }
           }
-          .frame(maxWidth: 780, alignment: .leading)
-          .padding(.horizontal, 24)
-          .padding(.vertical, 18)
-          .frame(maxWidth: .infinity, alignment: .center)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         // DSH-style Floating Composer Card
         floatingComposer
-          .frame(maxWidth: 800)
-          .padding(.horizontal, 20)
-          .padding(.bottom, 14)
+          .frame(maxWidth: 820)
+          .padding(.horizontal, 22)
+          .padding(.bottom, 16)
           .frame(maxWidth: .infinity, alignment: .center)
       }
     }
   }
 
-  private func chatMessageBubble(_ msg: ADEChatMessage) -> some View {
+  private var sessionInfoPopover: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label("Session Details", systemImage: "doc.text.magnifyingglass")
+        .font(.callout.bold())
+      Divider()
+      Group {
+        detailRow("Session", client.sessionId)
+        detailRow("Workspace", URL(fileURLWithPath: client.workspacePath).lastPathComponent)
+        detailRow("Mode", client.activeMode)
+        detailRow("Model", "\(client.provider)/\(client.modelId)")
+        detailRow("Messages", "\(client.messages.count)")
+        detailRow("Tokens", "in \(client.totalInputTokens) · out \(client.totalOutputTokens) · cache \(client.totalCacheReadTokens)")
+        detailRow("Cache Hit", "\(client.cacheHitPct)%")
+        detailRow("Cost", String(format: "$%.5f", client.totalCostUsd))
+      }
+      Divider()
+      HStack {
+        Button {
+          copySessionMarkdown()
+          vm.showSessionPopover = false
+        } label: {
+          Label("Copy Markdown", systemImage: "doc.on.doc")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        Spacer()
+        Button("Clear Chat") {
+          startNewChat()
+          vm.showSessionPopover = false
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+    }
+    .padding(14)
+    .frame(width: 300)
+  }
+
+  private func detailRow(_ label: String, _ value: String) -> some View {
+    HStack {
+      Text(label)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+      Spacer()
+      Text(value)
+        .font(.system(.caption2, design: .monospaced))
+        .lineLimit(1)
+        .truncationMode(.middle)
+    }
+  }
+
+  private func chatMessageBubble(_ msg: ADEChatMessage, index: Int) -> some View {
     let isUser = (msg.role == "user")
     let isSystem = (msg.role == "system")
-    return VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
-      HStack(spacing: 6) {
-        if !isUser {
-          Image(systemName: isSystem ? "tray.and.arrow.down.fill" : "cpu.fill")
-            .font(.caption2)
-            .foregroundStyle(isSystem ? Color.orange : Color.accentColor)
-        }
-        Text(isUser ? "You" : (isSystem ? "Imported Session Context" : "\(catalog.currentProvider?.name ?? client.provider) · \(client.modelId)"))
-          .font(.caption2.bold())
-          .foregroundStyle(.secondary)
-      }
 
-      if !msg.reasoning.isEmpty && vm.showReasoning && !isUser {
-        VStack(alignment: .leading, spacing: 2) {
-          Label("Reasoning", systemImage: "brain.head.profile")
-            .font(.caption2.bold())
+    if isSystem {
+      return AnyView(
+        HStack(spacing: 6) {
+          Image(systemName: "info.circle")
+            .font(.caption2)
             .foregroundStyle(.secondary)
-          Text(msg.reasoning)
+          Text(msg.content)
             .font(.caption)
             .foregroundStyle(.secondary)
+            .lineLimit(2)
             .textSelection(.enabled)
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.secondary.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-      }
-
-      Text(msg.content)
-        .textSelection(.enabled)
-        .font(isSystem ? .callout : .body)
-        .padding(12)
-        .frame(maxWidth: isUser ? 560 : .infinity, alignment: .leading)
-        .background(
-          isUser
-            ? Color.accentColor.opacity(0.14)
-            : (isSystem ? Color.orange.opacity(0.08) : Color.secondary.opacity(0.06))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(
-          RoundedRectangle(cornerRadius: 12)
-            .stroke(
-              isUser
-                ? Color.accentColor.opacity(0.28)
-                : Color.secondary.opacity(0.14),
-              lineWidth: 1
-            )
-        )
-    }
-    .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
-  }
-
-  private var starterChipsRow: some View {
-    HStack(spacing: 8) {
-      starterChip("/graph", label: "Explore CodeGraph", icon: "point.3.connected.trianglepath.dotted")
-      starterChip("/goal", label: "Start Goal Loop", icon: "flag.checkered")
-      starterChip("Summarize this workspace", label: "Summarize Repo", icon: "doc.text.magnifyingglass")
-      starterChip("/cost", label: "Token Ledger", icon: "chart.bar")
-    }
-    .padding(.top, 4)
-  }
-
-  private func starterChip(_ prompt: String, label: String, icon: String) -> some View {
-    Button {
-      vm.draftPrompt = prompt
-    } label: {
-      Label(label, systemImage: icon)
-        .font(.caption)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color.secondary.opacity(0.09))
+        .background(Color.secondary.opacity(0.08))
         .clipShape(Capsule())
+        .frame(maxWidth: .infinity, alignment: .center)
+      )
     }
-    .buttonStyle(.plain)
+
+    if isUser {
+      return AnyView(
+        HStack {
+          Spacer(minLength: 80)
+          Text(msg.content)
+            .font(.body)
+            .lineSpacing(3)
+            .textSelection(.enabled)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.accentColor.opacity(0.16))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(
+              RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.accentColor.opacity(0.24), lineWidth: 1)
+            )
+            .frame(maxWidth: 580, alignment: .trailing)
+        }
+      )
+    }
+
+    // DSH Editorial Assistant Turn (full-width clean prose, NO outer border box)
+    let displayModel = msg.modelLabel.isEmpty
+      ? "\(catalog.currentProvider?.name ?? client.provider) · \(client.modelId)"
+      : msg.modelLabel
+    let thinkExpanded = vm.expandedThinkingIds.contains(msg.id) || (msg.isStreaming && vm.showReasoning)
+    let prevUserPrompt: String? = {
+      for j in stride(from: index - 1, through: 0, by: -1) {
+        if client.messages[j].role == "user" { return client.messages[j].content }
+      }
+      return nil
+    }()
+
+    return AnyView(
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 6) {
+          Image(systemName: "cpu.fill")
+            .font(.caption2)
+            .foregroundStyle(Color.accentColor)
+          Text(displayModel)
+            .font(.caption.bold())
+            .foregroundStyle(.secondary)
+          if msg.isStreaming {
+            Circle()
+              .fill(Color.green)
+              .frame(width: 6, height: 6)
+            Text("streaming")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+        }
+
+        if !msg.reasoning.isEmpty && vm.showReasoning {
+          ADEThinkingDisclosure(
+            reasoning: msg.reasoning,
+            isStreaming: msg.isStreaming,
+            isExpanded: thinkExpanded,
+            onToggle: {
+              if vm.expandedThinkingIds.contains(msg.id) {
+                vm.expandedThinkingIds.remove(msg.id)
+              } else {
+                vm.expandedThinkingIds.insert(msg.id)
+              }
+            }
+          )
+        }
+
+        if !msg.toolCalls.isEmpty {
+          ADEToolCallListView(
+            toolCalls: msg.toolCalls,
+            expandedIds: vm.expandedToolIds,
+            onToggle: { tid in
+              if vm.expandedToolIds.contains(tid) {
+                vm.expandedToolIds.remove(tid)
+              } else {
+                vm.expandedToolIds.insert(tid)
+              }
+            }
+          )
+        }
+
+        if !msg.content.isEmpty {
+          ADEMarkdownView(text: msg.content)
+        }
+
+        if !msg.isStreaming && (!msg.content.isEmpty || !msg.toolCalls.isEmpty) {
+          ADEAssistantActionStrip(
+            msg: msg,
+            isCopied: vm.copiedMessageId == msg.id,
+            onCopy: {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(msg.content, forType: .string)
+              vm.copiedMessageId = msg.id
+              Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if vm.copiedMessageId == msg.id { vm.copiedMessageId = nil }
+              }
+            },
+            onQuote: {
+              let firstLine = msg.content.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+              let snippet = firstLine.count > 120 ? String(firstLine.prefix(120)) + "..." : firstLine
+              vm.draftPrompt = "> \(snippet)\n\n"
+            },
+            onRetry: prevUserPrompt.map { p in
+              {
+                client.sendPrompt(p)
+              }
+            }
+          )
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    )
   }
 
-  private var triggerCandidates: [(label: String, detail: String, insert: String)] {
+  private var triggerCandidates: [(label: String, detail: String, icon: String, insert: String)] {
     let trimmed = vm.draftPrompt
     if trimmed.hasPrefix("/") {
       let q = String(trimmed.dropFirst()).lowercased()
@@ -749,27 +912,29 @@ public struct ADEDesktopView: View {
         ? [
             ADECommandItem(name: "/graph", description: "Explore CodeGraph", source: "builtin"),
             ADECommandItem(name: "/goal", description: "Start bounded goal loop", source: "builtin"),
+            ADECommandItem(name: "/map", description: "Repository structure map", source: "builtin"),
             ADECommandItem(name: "/compact", description: "Compact session context", source: "builtin"),
             ADECommandItem(name: "/cost", description: "Token & cache ledger", source: "builtin"),
           ]
         : client.commands
       return source
         .filter { q.isEmpty || $0.name.lowercased().contains(q) }
-        .prefix(5)
-        .map { ($0.name, $0.description, $0.name + " ") }
+        .prefix(6)
+        .map { ($0.name, $0.description, "command", $0.name + " ") }
     }
     if let atIdx = trimmed.lastIndex(of: "@") {
       let q = String(trimmed[trimmed.index(after: atIdx)...]).lowercased()
       return client.workspaceFiles
         .filter { q.isEmpty || $0.lowercased().contains(q) }
-        .prefix(5)
-        .map { ("@\($0)", "workspace file", String(trimmed[..<atIdx]) + "@\($0) ") }
+        .prefix(6)
+        .map { ("@\($0)", "workspace file", "doc.text", String(trimmed[..<atIdx]) + "@\($0) ") }
     }
     return []
   }
 
   private var floatingComposer: some View {
-    VStack(spacing: 6) {
+    let canSend = !vm.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return VStack(spacing: 6) {
       let cands = triggerCandidates
       if !cands.isEmpty {
         VStack(alignment: .leading, spacing: 2) {
@@ -777,7 +942,11 @@ public struct ADEDesktopView: View {
             Button {
               vm.draftPrompt = cand.insert
             } label: {
-              HStack {
+              HStack(spacing: 8) {
+                Image(systemName: cand.icon)
+                  .font(.caption2)
+                  .foregroundStyle(Color.accentColor)
+                  .frame(width: 14)
                 Text(cand.label)
                   .font(.system(.caption, design: .monospaced).bold())
                 Text(cand.detail)
@@ -787,7 +956,7 @@ public struct ADEDesktopView: View {
                 Spacer()
               }
               .padding(.horizontal, 10)
-              .padding(.vertical, 4)
+              .padding(.vertical, 5)
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -795,20 +964,21 @@ public struct ADEDesktopView: View {
         }
         .padding(6)
         .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.2)))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.22)))
+        .shadow(color: Color.black.opacity(0.08), radius: 6, y: 2)
       }
 
-      VStack(spacing: 8) {
-        TextField("Ask anything, type / for commands, or @ to reference files...", text: $vm.draftPrompt, axis: .vertical)
+      VStack(spacing: 10) {
+        TextField("Message \(catalog.currentProvider?.name ?? client.provider) / \(client.modelId), type / for commands, or @ for files...", text: $vm.draftPrompt, axis: .vertical)
           .textFieldStyle(.plain)
-          .lineLimit(1...5)
+          .lineLimit(1...6)
           .font(.body)
           .onSubmit {
             submitDraftPrompt()
           }
 
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
           Picker("Mode", selection: $client.activeMode) {
             Text("Plan").tag("plan")
             Text("Act").tag("act")
@@ -817,7 +987,7 @@ public struct ADEDesktopView: View {
           }
           .labelsHidden()
           .pickerStyle(.segmented)
-          .frame(width: 190)
+          .frame(width: 186)
           .controlSize(.small)
           .onChange(of: client.activeMode) { _, newMode in
             client.applyModeChange(newMode, apiKeyOverride: catalog.resolveApiKey(for: catalog.config.provider))
@@ -826,47 +996,77 @@ public struct ADEDesktopView: View {
           Button {
             openModelsSheet()
           } label: {
-            Text(catalog.config.model)
-              .font(.caption2.monospaced())
-              .padding(.horizontal, 7)
-              .padding(.vertical, 3)
-              .background(Color.secondary.opacity(0.12))
-              .clipShape(Capsule())
+            HStack(spacing: 4) {
+              Circle()
+                .fill(client.liveLlmEnabled ? Color.green : Color.orange)
+                .frame(width: 6, height: 6)
+              Text(catalog.config.model)
+                .font(.caption2.monospaced())
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.secondary.opacity(0.12))
+            .clipShape(Capsule())
           }
           .buttonStyle(.plain)
 
-          Toggle("Thinking", isOn: $vm.showReasoning)
-            .controlSize(.mini)
-            .font(.caption2)
+          Button {
+            vm.showReasoning.toggle()
+          } label: {
+            HStack(spacing: 4) {
+              Image(systemName: "brain.head.profile")
+              Text("Think")
+            }
+            .font(.caption2.bold())
+            .foregroundStyle(vm.showReasoning ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(vm.showReasoning ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10))
+            .clipShape(Capsule())
+          }
+          .buttonStyle(.plain)
+          .help("Toggle reasoning/thinking blocks")
 
           Spacer()
 
+          if client.cacheHitPct > 0 || client.totalCostUsd > 0 {
+            Text(String(format: "cache %d%% · $%.4f", client.cacheHitPct, client.totalCostUsd))
+              .font(.system(.caption2, design: .monospaced))
+              .foregroundStyle(.secondary)
+          }
+
           if client.busy {
-            Button("Stop") {
+            Button {
               client.sendCommand(type: "abort")
+            } label: {
+              Image(systemName: "stop.circle.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(.red)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.plain)
+            .help("Stop generating")
           } else {
             Button {
               submitDraftPrompt()
             } label: {
-              Label("Send", systemImage: "paperplane.fill")
+              Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.45))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(vm.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .help("Send message")
           }
         }
       }
-      .padding(12)
+      .padding(14)
       .background(.regularMaterial)
-      .clipShape(RoundedRectangle(cornerRadius: 14))
+      .clipShape(RoundedRectangle(cornerRadius: 16))
       .overlay(
-        RoundedRectangle(cornerRadius: 14)
+        RoundedRectangle(cornerRadius: 16)
           .stroke(Color.secondary.opacity(0.28), lineWidth: 1)
       )
-      .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
+      .shadow(color: Color.black.opacity(0.10), radius: 10, y: 3)
     }
   }
 

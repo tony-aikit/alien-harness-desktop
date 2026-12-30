@@ -533,6 +533,7 @@ enum AlienHarnessADEntry {
     }
 
     let verifyWin = args.contains("--verify-window")
+    let demoChat = args.contains("--demo-chat")
     let snapshotPath = flagValue("--snapshot", in: args)
     let harness = explicitHarness ?? (FileManager.default.isExecutableFile(atPath: defaultHarness) ? defaultHarness : nil)
     let cliProvider = flagValue("--provider", in: args)
@@ -551,6 +552,44 @@ enum AlienHarnessADEntry {
       client.apiBase = catalog.config.apiBase
       client.apiDialect = catalog.config.apiDialect
       client.apiKeyEnv = catalog.config.apiKeyEnv
+      if verifyWin && demoChat {
+        client.liveLlmEnabled = true
+        client.cacheHitPct = 81
+        client.totalCostUsd = 0.0053
+        let rich = ADEChatMessage(
+          role: "assistant",
+          content: """
+          ## Repository Audit: `aikit-pele-harness`
+
+          - **Core loop:** `serve.py` manages the 4-tool agent loop, pacing, and MCP gateway.
+          - **Verification:** `verify.py` validates deliverables and task schemas without false redactions (`task-1234567890`).
+
+          | Module | Role | Status |
+          |---|---|---|
+          | `tools/py_pit.py` | Python AST mutation testing | **PASS** |
+          | `alien/` | Pure-Alien kernel + PIT suite | **92%+** |
+
+          ```bash
+          alien-harness --mode rpc --live-llm --provider deepseek --model deepseek-flash
+          ```
+
+          > All checks pass with Pure-Alien AGUL Desktop (`agul=pure-alien`).
+          """,
+          reasoning: "Mapped 139 files via repo_map and inspected README.md + MAINTAINER.md.",
+          toolCalls: [
+            ADEToolCallStep(id: "t1", name: "repo_map", argsSummary: "{\"max_tokens\":2000}", status: "ok", output: "files=139 edges=47 cycles=1"),
+            ADEToolCallStep(id: "t2", name: "read", argsSummary: "{\"path\":\"README.md\"}", status: "ok", output: "# aikit-pele-harness"),
+          ],
+          modelLabel: "deepseek/deepseek-flash",
+          turnCostUsd: 0.0053,
+          turnCachePct: 81,
+          isStreaming: false
+        )
+        client.messages = [
+          ADEChatMessage(role: "user", content: "Hãy tóm tắt cấu trúc repo aikit-pele-harness và các cổng verify chính."),
+          rich,
+        ]
+      }
       let vm = ADEViewModel()
       let sessionStore = SessionStore()
       let cfgBox = RuntimeConfigBox(ADEProtocolRuntimeConfig(
@@ -980,8 +1019,8 @@ enum AlienHarnessADEntry {
     let client = HarnessRpcClient(workspacePath: workspace)
     client.handleLine("{not-valid-json")
     let failClosedOk = (client.invalidEventCount == 1)
-    let masked = ADESecretMasker.mask("key=sk-1234567890 Bearer tok_abcdef12")
-    let maskOk = (masked == "key=[REDACTED] Bearer [REDACTED]")
+    let masked = ADESecretMasker.mask("key=sk-1234567890 task-1234567890 Bearer tok_abcdef12")
+    let maskOk = (masked == "key=[REDACTED] task-1234567890 Bearer [REDACTED]")
 
     guard FileManager.default.isExecutableFile(atPath: harnessPath) else {
       print("{\"ok\":false,\"error\":\"harness_not_executable\"}")
