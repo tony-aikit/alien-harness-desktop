@@ -85,13 +85,15 @@ make touch-emit
 # 4. Build Pure-Alien CLI controller and run live RPC smoke & microbenchmark
 make e2e bench
 
-# 5. Build native macOS Swift 6 / SwiftUI app and verify live RPC
-make swift-build
+# 5. Build native macOS Swift 6 / SwiftUI app, verify live RPC & window visibility
+make swift-build macos-app
 
 # 6. Run full clean-room, hygiene, IR, typecheck, PIT, and RSS verification gate
 make verify
 
-# 7. Launch the native macOS ADE window connected to alien-harness
+# 7. Launch the packaged macOS ADE app (or run the executable directly)
+open build/AlienHarnessADE.app
+# Or with explicit flags:
 macos/AlienHarnessADE/.build/release/AlienHarnessADE \
   --harness /path/to/alien-harness \
   --workspace /path/to/your/repo

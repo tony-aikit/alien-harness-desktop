@@ -1,38 +1,130 @@
+import AppKit
 import Foundation
 import SwiftUI
 import AlienHarnessADECore
 
-@main
-struct AlienHarnessADEApp: App {
-  private let _client = SwiftUI.State<HarnessRpcClient>(initialValue: HarnessRpcClient())
-  private var client: HarnessRpcClient { _client.wrappedValue }
+@MainActor
+final class ADEAppDelegate: NSObject, NSApplicationDelegate {
+  private var window: NSWindow?
+  private let client: HarnessRpcClient
+  private let vm: ADEViewModel
+  private let harnessPath: String?
+  private let verifyWindow: Bool
 
-  init() {
-    let args = CommandLine.arguments
-    if args.contains("--smoke-rpc") {
-      let harness = Self.flagValue("--harness", in: args)
-        ?? "/Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien-harness/build/alien-harness"
-      let workspace = Self.flagValue("--workspace", in: args)
-        ?? FileManager.default.currentDirectoryPath
-      let exitCode = MainActor.assumeIsolated {
-        Self.runSmokeRpc(harnessPath: harness, workspace: workspace)
+  init(client: HarnessRpcClient, vm: ADEViewModel, harnessPath: String?, verifyWindow: Bool) {
+    self.client = client
+    self.vm = vm
+    self.harnessPath = harnessPath
+    self.verifyWindow = verifyWindow
+    super.init()
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    installMainMenu()
+    let win = buildWindow()
+    self.window = win
+    win.center()
+    win.makeKeyAndOrderFront(nil)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+
+    if verifyWindow {
+      let vis = win.isVisible && win.frame.width >= 960 && win.frame.height >= 600
+      let payload: [String: Any] = [
+        "windowVisible": vis,
+        "width": Int(win.frame.width),
+        "height": Int(win.frame.height),
+        "title": win.title,
+      ]
+      if let d = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+         let s = String(data: d, encoding: .utf8) {
+        print(s)
       }
-      exit(exitCode)
+      NSApplication.shared.terminate(nil)
+      return
+    }
+
+    if let h = harnessPath, FileManager.default.isExecutableFile(atPath: h) {
+      client.connect(harnessPath: h)
     }
   }
 
-  var body: some Scene {
-    WindowGroup("Alien Harness ADE") {
-      ADEDesktopView(client: client)
-        .frame(minWidth: 960, minHeight: 600)
-        .onAppear {
-          let args = CommandLine.arguments
-          if let h = Self.flagValue("--harness", in: args) {
-            client.connect(harnessPath: h)
-          }
-        }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    true
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    client.disconnect()
+  }
+
+  private func buildWindow() -> NSWindow {
+    let rect = NSRect(x: 0, y: 0, width: 1280, height: 820)
+    let win = NSWindow(
+      contentRect: rect,
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false
+    )
+    win.title = "Alien Harness ADE"
+    win.minSize = NSSize(width: 960, height: 600)
+    win.contentViewController = NSHostingController(rootView: ADEDesktopView(client: client, vm: vm))
+    win.setContentSize(NSSize(width: 1280, height: 820))
+    win.isReleasedWhenClosed = false
+    return win
+  }
+
+  private func installMainMenu() {
+    let mainMenu = NSMenu()
+
+    let appMenuItem = NSMenuItem()
+    mainMenu.addItem(appMenuItem)
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "Quit Alien Harness ADE", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    appMenuItem.submenu = appMenu
+
+    let editMenuItem = NSMenuItem()
+    mainMenu.addItem(editMenuItem)
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editMenuItem.submenu = editMenu
+
+    NSApplication.shared.mainMenu = mainMenu
+  }
+}
+
+@main
+enum AlienHarnessADEntry {
+  private static let defaultHarness = "/Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien-harness/build/alien-harness"
+
+  static func main() {
+    let args = CommandLine.arguments
+    let workspace = flagValue("--workspace", in: args) ?? FileManager.default.currentDirectoryPath
+    let explicitHarness = flagValue("--harness", in: args)
+
+    if args.contains("--smoke-rpc") {
+      let harness = explicitHarness ?? defaultHarness
+      let exitCode = MainActor.assumeIsolated {
+        runSmokeRpc(harnessPath: harness, workspace: workspace)
+      }
+      exit(exitCode)
     }
-    .defaultSize(width: 1280, height: 820)
+
+    let verifyWin = args.contains("--verify-window")
+    let harness = explicitHarness ?? (FileManager.default.isExecutableFile(atPath: defaultHarness) ? defaultHarness : nil)
+
+    MainActor.assumeIsolated {
+      let app = NSApplication.shared
+      app.setActivationPolicy(.regular)
+      let client = HarnessRpcClient(workspacePath: workspace)
+      let vm = ADEViewModel()
+      let delegate = ADEAppDelegate(client: client, vm: vm, harnessPath: harness, verifyWindow: verifyWin)
+      app.delegate = delegate
+      withExtendedLifetime(delegate) {
+        app.run()
+      }
+    }
   }
 
   private static func flagValue(_ flag: String, in args: [String]) -> String? {

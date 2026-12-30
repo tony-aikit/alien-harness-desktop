@@ -16,9 +16,9 @@ PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
 
-.PHONY: all agul-emit fmt-check check test pit touch-emit swift-build e2e bench verify clean
+.PHONY: all agul-emit fmt-check check test pit touch-emit swift-build macos-app e2e bench verify clean
 
-all: agul-emit check test touch-emit e2e swift-build
+all: agul-emit check test touch-emit e2e swift-build macos-app
 
 agul-emit:
 	AGUL_DESKTOP_DIST="$(AGUL_DESKTOP_DIST)" DSH_INVENTORY="$(DSH_INVENTORY)" node agul/generate_ade_spec.mjs
@@ -68,6 +68,27 @@ touch-emit:
 swift-build:
 	cd macos/AlienHarnessADE && swift build -c release
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-rpc --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
+	macos/AlienHarnessADE/.build/release/AlienHarnessADE --verify-window --workspace "$(CURDIR)"
+
+macos-app: swift-build
+	@rm -rf build/AlienHarnessADE.app
+	@mkdir -p build/AlienHarnessADE.app/Contents/MacOS build/AlienHarnessADE.app/Contents/Resources
+	@cp macos/AlienHarnessADE/.build/release/AlienHarnessADE build/AlienHarnessADE.app/Contents/MacOS/AlienHarnessADE
+	@printf '%s\n' \
+		'<?xml version="1.0" encoding="UTF-8"?>' \
+		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+		'<plist version="1.0"><dict>' \
+		'  <key>CFBundleName</key><string>Alien Harness ADE</string>' \
+		'  <key>CFBundleDisplayName</key><string>Alien Harness ADE</string>' \
+		'  <key>CFBundleExecutable</key><string>AlienHarnessADE</string>' \
+		'  <key>CFBundleIdentifier</key><string>io.tuannx.alien-harness-desktop</string>' \
+		'  <key>CFBundlePackageType</key><string>APPL</string>' \
+		'  <key>CFBundleShortVersionString</key><string>0.2.0</string>' \
+		'  <key>CFBundleVersion</key><string>1</string>' \
+		'  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
+		'  <key>NSHighResolutionCapable</key><true/>' \
+		'</dict></plist>' > build/AlienHarnessADE.app/Contents/Info.plist
+	@echo "[PASS] macos-app: build/AlienHarnessADE.app"
 
 build/alien-harness-desktop: src/ade/ade_cli.aln src/ade/ade_surface_ir.aln $(PLUGIN_SRCS)
 	@mkdir -p build

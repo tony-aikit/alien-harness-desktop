@@ -1,64 +1,32 @@
 import SwiftUI
+import Observation
 import AlienHarnessADECore
+
+@MainActor
+@Observable
+public final class ADEViewModel {
+  public var showSidebar = true
+  public var showBottomDrawer = true
+  public var showPalette = false
+  public var showTouchCanvas = false
+  public var sidebarTab = "Files"
+  public var rightTab = "CodeGraph"
+  public var bottomTab = "Team"
+  public var draftPrompt = ""
+  public var paletteQuery = ""
+  public var showReasoning = true
+  public var touchStore = AlienHarnessADETouchStore()
+
+  public init() {}
+}
 
 public struct ADEDesktopView: View {
   @Bindable var client: HarnessRpcClient
-  private let _showSidebar = SwiftUI.State<Bool>(initialValue: true)
-  private let _showBottomDrawer = SwiftUI.State<Bool>(initialValue: true)
-  private let _showPalette = SwiftUI.State<Bool>(initialValue: false)
-  private let _showTouchCanvas = SwiftUI.State<Bool>(initialValue: false)
-  private let _sidebarTab = SwiftUI.State<String>(initialValue: "Files")
-  private let _rightTab = SwiftUI.State<String>(initialValue: "CodeGraph")
-  private let _bottomTab = SwiftUI.State<String>(initialValue: "Team")
-  private let _draftPrompt = SwiftUI.State<String>(initialValue: "")
-  private let _paletteQuery = SwiftUI.State<String>(initialValue: "")
-  private let _showReasoning = SwiftUI.State<Bool>(initialValue: true)
-  private let _touchStore = SwiftUI.State<AlienHarnessADETouchStore>(initialValue: AlienHarnessADETouchStore())
+  @Bindable var vm: ADEViewModel
 
-  private var showSidebar: Bool {
-    get { _showSidebar.wrappedValue }
-    nonmutating set { _showSidebar.wrappedValue = newValue }
-  }
-  private var showBottomDrawer: Bool {
-    get { _showBottomDrawer.wrappedValue }
-    nonmutating set { _showBottomDrawer.wrappedValue = newValue }
-  }
-  private var showPalette: Bool {
-    get { _showPalette.wrappedValue }
-    nonmutating set { _showPalette.wrappedValue = newValue }
-  }
-  private var showTouchCanvas: Bool {
-    get { _showTouchCanvas.wrappedValue }
-    nonmutating set { _showTouchCanvas.wrappedValue = newValue }
-  }
-  private var sidebarTab: String {
-    get { _sidebarTab.wrappedValue }
-    nonmutating set { _sidebarTab.wrappedValue = newValue }
-  }
-  private var rightTab: String {
-    get { _rightTab.wrappedValue }
-    nonmutating set { _rightTab.wrappedValue = newValue }
-  }
-  private var bottomTab: String {
-    get { _bottomTab.wrappedValue }
-    nonmutating set { _bottomTab.wrappedValue = newValue }
-  }
-  private var draftPrompt: String {
-    get { _draftPrompt.wrappedValue }
-    nonmutating set { _draftPrompt.wrappedValue = newValue }
-  }
-  private var paletteQuery: String {
-    get { _paletteQuery.wrappedValue }
-    nonmutating set { _paletteQuery.wrappedValue = newValue }
-  }
-  private var showReasoning: Bool {
-    get { _showReasoning.wrappedValue }
-    nonmutating set { _showReasoning.wrappedValue = newValue }
-  }
-  private var touchStore: AlienHarnessADETouchStore { _touchStore.wrappedValue }
-
-  public init(client: HarnessRpcClient) {
+  public init(client: HarnessRpcClient, vm: ADEViewModel) {
     self.client = client
+    self.vm = vm
   }
 
   public var body: some View {
@@ -66,7 +34,7 @@ public struct ADEDesktopView: View {
       toolbarBar
       Divider()
       HSplitView {
-        if showSidebar {
+        if vm.showSidebar {
           leftSidebar
             .frame(minWidth: 210, idealWidth: 250, maxWidth: 340)
         }
@@ -77,7 +45,7 @@ public struct ADEDesktopView: View {
             rightInspector
               .frame(minWidth: 260, idealWidth: 320, maxWidth: 440)
           }
-          if showBottomDrawer {
+          if vm.showBottomDrawer {
             bottomDrawer
               .frame(minHeight: 140, idealHeight: 185, maxHeight: 320)
           }
@@ -86,7 +54,7 @@ public struct ADEDesktopView: View {
       Divider()
       statusBar
     }
-    .sheet(isPresented: _showPalette.projectedValue) { commandPaletteSheet }
+    .sheet(isPresented: $vm.showPalette) { commandPaletteSheet }
     .sheet(item: Binding(
       get: { client.pendingApproval },
       set: { client.pendingApproval = $0 }
@@ -98,10 +66,10 @@ public struct ADEDesktopView: View {
 
   private var hiddenShortcutButtons: some View {
     Group {
-      Button("") { showPalette.toggle() }.keyboardShortcut("k", modifiers: .command)
-      Button("") { showSidebar.toggle() }.keyboardShortcut("b", modifiers: .command)
-      Button("") { showBottomDrawer.toggle() }.keyboardShortcut("j", modifiers: .command)
-      Button("") { rightTab = "CodeGraph" }.keyboardShortcut("g", modifiers: [.command, .shift])
+      Button("") { vm.showPalette.toggle() }.keyboardShortcut("k", modifiers: .command)
+      Button("") { vm.showSidebar.toggle() }.keyboardShortcut("b", modifiers: .command)
+      Button("") { vm.showBottomDrawer.toggle() }.keyboardShortcut("j", modifiers: .command)
+      Button("") { vm.rightTab = "CodeGraph" }.keyboardShortcut("g", modifiers: [.command, .shift])
     }
     .hidden()
   }
@@ -119,10 +87,10 @@ public struct ADEDesktopView: View {
       .pickerStyle(.segmented)
       .frame(width: 280)
       Spacer()
-      Toggle("AlienTouch View", isOn: _showTouchCanvas.projectedValue)
+      Toggle("AlienTouch View", isOn: $vm.showTouchCanvas)
         .toggleStyle(.switch)
         .controlSize(.small)
-      Button { showPalette = true } label: {
+      Button { vm.showPalette = true } label: {
         Label("Cmd+K", systemImage: "magnifyingglass")
       }
       .buttonStyle(.bordered)
@@ -140,7 +108,7 @@ public struct ADEDesktopView: View {
 
   private var leftSidebar: some View {
     VStack(spacing: 0) {
-      Picker("", selection: _sidebarTab.projectedValue) {
+      Picker("", selection: $vm.sidebarTab) {
         Text("Files").tag("Files")
         Text("Sessions").tag("Sessions")
         Text("Plugins").tag("Plugins")
@@ -150,13 +118,13 @@ public struct ADEDesktopView: View {
       Divider()
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 6) {
-          if sidebarTab == "Files" {
+          if vm.sidebarTab == "Files" {
             ForEach(client.workspaceFiles, id: \.self) { file in
               Label(file, systemImage: "doc.text")
                 .font(.system(.caption, design: .monospaced))
                 .lineLimit(1)
             }
-          } else if sidebarTab == "Sessions" {
+          } else if vm.sidebarTab == "Sessions" {
             VStack(alignment: .leading, spacing: 8) {
               Text("Active Session").font(.caption.bold()).foregroundStyle(.secondary)
               Text(client.sessionId).font(.system(.caption, design: .monospaced))
@@ -192,7 +160,7 @@ public struct ADEDesktopView: View {
 
   private var centerPane: some View {
     Group {
-      if showTouchCanvas {
+      if vm.showTouchCanvas {
         VStack(spacing: 0) {
           HStack {
             Text("Single-Source AlienTouch View (AM_PROFILE_UI_V1)")
@@ -202,7 +170,7 @@ public struct ADEDesktopView: View {
           }
           .padding(8)
           Divider()
-          AlienHarnessADETouchRootView(store: touchStore)
+          AlienHarnessADETouchRootView(store: vm.touchStore)
         }
       } else {
         VStack(spacing: 0) {
@@ -213,7 +181,7 @@ public struct ADEDesktopView: View {
                   Text(msg.role.uppercased())
                     .font(.caption2.bold())
                     .foregroundStyle(msg.role == "user" ? Color.accentColor : Color.secondary)
-                  if !msg.reasoning.isEmpty && showReasoning {
+                  if !msg.reasoning.isEmpty && vm.showReasoning {
                     Text(msg.reasoning)
                       .font(.caption)
                       .foregroundStyle(.secondary)
@@ -238,15 +206,15 @@ public struct ADEDesktopView: View {
           }
           Divider()
           HStack(spacing: 8) {
-            TextField("Message agent, /command, or @file...", text: _draftPrompt.projectedValue)
+            TextField("Message agent, /command, or @file...", text: $vm.draftPrompt)
               .textFieldStyle(.roundedBorder)
               .onSubmit {
-                client.sendPrompt(draftPrompt)
-                draftPrompt = ""
+                client.sendPrompt(vm.draftPrompt)
+                vm.draftPrompt = ""
               }
             Button("Send") {
-              client.sendPrompt(draftPrompt)
-              draftPrompt = ""
+              client.sendPrompt(vm.draftPrompt)
+              vm.draftPrompt = ""
             }
             .buttonStyle(.borderedProminent)
           }
@@ -284,7 +252,7 @@ public struct ADEDesktopView: View {
 
   private var rightInspector: some View {
     VStack(spacing: 0) {
-      Picker("", selection: _rightTab.projectedValue) {
+      Picker("", selection: $vm.rightTab) {
         Text("Diff").tag("Diff")
         Text("CodeGraph").tag("CodeGraph")
         Text("Goal").tag("Goal")
@@ -294,11 +262,11 @@ public struct ADEDesktopView: View {
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 8) {
-          if rightTab == "CodeGraph" {
+          if vm.rightTab == "CodeGraph" {
             Text("CodeGraph Explorer (/graph)").font(.caption.bold())
             Text("Backed by Pure-Alien db.graph in alien-harness.").font(.caption).foregroundStyle(.secondary)
             Text("Symbols | Callers | Blast Radius | Audit").font(.system(.caption, design: .monospaced))
-          } else if rightTab == "Goal" {
+          } else if vm.rightTab == "Goal" {
             Text("Goal: \(client.goal.goalId)").font(.caption.bold())
             ProgressView(value: client.goal.percent, total: 100)
             Text("Round \(client.goal.round)/\(client.goal.maxRounds) | Checks \(client.goal.checksPassed)/\(client.goal.checksRequired)")
@@ -318,7 +286,7 @@ public struct ADEDesktopView: View {
   private var bottomDrawer: some View {
     VStack(spacing: 0) {
       HStack {
-        Picker("", selection: _bottomTab.projectedValue) {
+        Picker("", selection: $vm.bottomTab) {
           Text("Team").tag("Team")
           Text("Tools").tag("Tools")
           Text("Terminal").tag("Terminal")
@@ -326,14 +294,14 @@ public struct ADEDesktopView: View {
         .pickerStyle(.segmented)
         .frame(width: 240)
         Spacer()
-        Toggle("Reasoning", isOn: _showReasoning.projectedValue).controlSize(.mini)
+        Toggle("Reasoning", isOn: $vm.showReasoning).controlSize(.mini)
       }
       .padding(.horizontal, 10)
       .padding(.vertical, 6)
       Divider()
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 4) {
-          if bottomTab == "Team" {
+          if vm.bottomTab == "Team" {
             ForEach(client.lanes) { lane in
               HStack {
                 Text(lane.role).font(.caption.bold())
@@ -342,7 +310,7 @@ public struct ADEDesktopView: View {
                 Text(lane.state).font(.caption2)
               }
             }
-          } else if bottomTab == "Tools" {
+          } else if vm.bottomTab == "Tools" {
             ForEach(Array(client.toolLog.enumerated()), id: \.offset) { _, entry in
               Text(entry).font(.system(.caption, design: .monospaced))
             }
@@ -379,14 +347,14 @@ public struct ADEDesktopView: View {
   private var commandPaletteSheet: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text("Command Palette").font(.headline)
-      TextField("Type a command...", text: _paletteQuery.projectedValue)
+      TextField("Type a command...", text: $vm.paletteQuery)
         .textFieldStyle(.roundedBorder)
       List(client.commands.filter {
-        paletteQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(paletteQuery) || $0.description.localizedCaseInsensitiveContains(paletteQuery)
+        vm.paletteQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(vm.paletteQuery) || $0.description.localizedCaseInsensitiveContains(vm.paletteQuery)
       }) { cmd in
         Button {
           client.sendPrompt(cmd.name)
-          showPalette = false
+          vm.showPalette = false
         } label: {
           VStack(alignment: .leading) {
             Text(cmd.name).font(.system(.body, design: .monospaced))
@@ -397,7 +365,7 @@ public struct ADEDesktopView: View {
       }
       HStack {
         Spacer()
-        Button("Close") { showPalette = false }
+        Button("Close") { vm.showPalette = false }
       }
     }
     .padding(16)
