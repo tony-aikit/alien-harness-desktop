@@ -103,18 +103,21 @@ public final class ModelCatalogStore {
   public var isSyncing: Bool = false
   public var totalUpstreamProviders: Int = 0
   public var apiKeyOverrides: [String: String] = [:]
+  private var shellEnvCache: [String: String] = [:]
+  public var onConfigChanged: (() -> Void)?
 
   public var selectedProviderId: String = "deepseek"
   public var selectedModelId: String = "deepseek-flash"
 
   private let configFileUrl: URL
+  private let secretsFileUrl: URL
 
   public init(workspacePath: String) {
-    let home = FileManager.default.homeDirectoryForCurrentUser
-    self.configFileUrl = home
+    let dir = FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent(".config", isDirectory: true)
       .appendingPathComponent("alien-harness-desktop", isDirectory: true)
-      .appendingPathComponent("config.json")
+    self.configFileUrl = dir.appendingPathComponent("config.json")
+    self.secretsFileUrl = dir.appendingPathComponent("secrets.json")
 
     self.providers = Self.loadBundledOrFallback(workspacePath: workspacePath) { total in
       self.totalUpstreamProviders = total
@@ -124,6 +127,10 @@ public final class ModelCatalogStore {
     } else {
       self.config = .defaultConfig
     }
+    if let savedSecrets = Self.loadSecrets(from: secretsFileUrl) {
+      self.apiKeyOverrides = savedSecrets
+    }
+    self.shellEnvCache = Self.loadShellProfileKeys(knownVars: Self.knownEnvVars(for: self.providers))
     self.selectedProviderId = self.config.provider
     self.selectedModelId = self.config.model
   }
@@ -136,11 +143,64 @@ public final class ModelCatalogStore {
     provider(for: config.provider) ?? providers.first
   }
 
+  public func resolveApiKey(envVar: String) -> String {
+    guard !envVar.isEmpty else { return "" }
+    if let ov = apiKeyOverrides[envVar]?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
+      return ov
+    }
+    if let val = ProcessInfo.processInfo.environment[envVar]?.trimmingCharacters(in: .whitespacesAndNewlines), !val.isEmpty {
+      return val
+    }
+    if envVar == "GEMINI_API_KEY",
+       let g = ProcessInfo.processInfo.environment["GOOGLE_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !g.isEmpty {
+      return g
+    }
+    if let sh = shellEnvCache[envVar]?.trimmingCharacters(in: .whitespacesAndNewlines), !sh.isEmpty {
+      return sh
+    }
+    if envVar == "GEMINI_API_KEY",
+       let gsh = shellEnvCache["GOOGLE_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !gsh.isEmpty {
+      return gsh
+    }
+    return ""
+  }
+
+  public func resolveApiKey(for providerId: String) -> String {
+    let envVar = provider(for: providerId)?.envKey ?? config.apiKeyEnv
+    return resolveApiKey(envVar: envVar)
+  }
+
   public func isEnvKeyConfigured(_ envVar: String) -> Bool {
-    guard !envVar.isEmpty else { return false }
-    if let ov = apiKeyOverrides[envVar], !ov.isEmpty { return true }
-    if let val = ProcessInfo.processInfo.environment[envVar], !val.isEmpty { return true }
-    return false
+    !resolveApiKey(envVar: envVar).isEmpty
+  }
+
+  public func hasSavedOverride(for envVar: String) -> Bool {
+    guard let ov = apiKeyOverrides[envVar] else { return false }
+    return !ov.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  public func clearSavedApiKey(envVar: String) {
+    apiKeyOverrides.removeValue(forKey: envVar)
+    saveSecrets()
+    onConfigChanged?()
+  }
+
+  public func saveSecrets() {
+    let dir = secretsFileUrl.deletingLastPathComponent()
+    let fm = FileManager.default
+    do {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+      let enc = JSONEncoder()
+      enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+      let data = try enc.encode(apiKeyOverrides)
+      try data.write(to: secretsFileUrl, options: .atomic)
+      try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: secretsFileUrl.path)
+    } catch {
+      syncStatus = "Secrets save failed: \(error.localizedDescription)"
+    }
   }
 
   public func effectiveApiBase(for providerId: String) -> String {
@@ -187,12 +247,15 @@ public final class ModelCatalogStore {
       config.customApiBases[providerId] = baseTrim
       config.apiBase = baseTrim
     }
-    if !apiKeyOverride.isEmpty {
-      apiKeyOverrides[envKey] = apiKeyOverride
+    let trimmedKey = apiKeyOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedKey.isEmpty {
+      apiKeyOverrides[envKey] = trimmedKey
+      saveSecrets()
     }
     selectedProviderId = providerId
     selectedModelId = modelId
     saveConfig()
+    onConfigChanged?()
   }
 
   public func syncFromModelsDev() async {
@@ -221,6 +284,63 @@ public final class ModelCatalogStore {
   private static func loadConfig(from url: URL) -> ADEProviderConfig? {
     guard let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(ADEProviderConfig.self, from: data)
+  }
+
+  private static func loadSecrets(from url: URL) -> [String: String]? {
+    guard let data = try? Data(contentsOf: url),
+          let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+      return nil
+    }
+    return decoded.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  }
+
+  private static func knownEnvVars(for providers: [CatalogProvider]) -> Set<String> {
+    var vars = Set(providers.map(\.envKey))
+    vars.insert("GOOGLE_API_KEY")
+    vars.insert("DEEPSEEK_API_KEY")
+    vars.insert("OPENAI_API_KEY")
+    vars.insert("ANTHROPIC_API_KEY")
+    vars.insert("GEMINI_API_KEY")
+    return vars.filter { !$0.isEmpty }
+  }
+
+  // Read-only plain-text scan of shell rc / .env files for known provider API key variable names.
+  // Never executes shell code and never logs values.
+  private static func loadShellProfileKeys(knownVars: Set<String>) -> [String: String] {
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let candidates = [
+      home.appendingPathComponent(".zshrc"),
+      home.appendingPathComponent(".zprofile"),
+      home.appendingPathComponent(".bashrc"),
+      home.appendingPathComponent(".env"),
+    ]
+    var found: [String: String] = [:]
+    for url in candidates {
+      guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
+      for rawLine in content.split(whereSeparator: \.isNewline) {
+        var line = rawLine.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line.hasPrefix("#") { continue }
+        if line.hasPrefix("export ") {
+          line = line.dropFirst("export ".count).trimmingCharacters(in: .whitespaces)
+        }
+        guard let eq = line.firstIndex(of: "=") else { continue }
+        let key = line[..<eq].trimmingCharacters(in: .whitespaces)
+        guard knownVars.contains(key), found[key] == nil else { continue }
+        var val = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        if let hash = val.firstIndex(of: "#"), !val.hasPrefix("\""), !val.hasPrefix("'") {
+          val = val[..<hash].trimmingCharacters(in: .whitespaces)
+        }
+        if (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) {
+          if val.count >= 2 {
+            val = String(val.dropFirst().dropLast())
+          }
+        }
+        // Skip shell substitutions/variable expansions like $FOO or $(...)
+        if val.isEmpty || val.contains("$") || val.contains("`") { continue }
+        found[key] = val
+      }
+    }
+    return found
   }
 
   private static func loadBundledOrFallback(

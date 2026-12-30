@@ -243,11 +243,19 @@ public struct ADEDesktopView: View {
 
       HStack(spacing: 4) {
         Circle()
-          .fill(client.connected ? Color.green : Color.orange)
+          .fill(
+            !client.connected
+              ? Color.gray
+              : (client.liveLlmEnabled ? Color.green : Color.orange)
+          )
           .frame(width: 7, height: 7)
-        Text(client.connected ? "Live" : "Standby")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
+        Text(
+          !client.connected
+            ? "Offline"
+            : (client.liveLlmEnabled ? "Live LLM" : "Local Only")
+        )
+        .font(.caption2)
+        .foregroundStyle(.secondary)
       }
     }
     .padding(.horizontal, 12)
@@ -267,13 +275,29 @@ public struct ADEDesktopView: View {
 
   private func startNewChat() {
     sessionStore.selectedSessionId = nil
+    let readyNote = client.liveLlmEnabled
+      ? "Live LLM is ready on \(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model). Type a message, `/` for commands, or `@` for workspace files."
+      : "New conversation started on \(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model). Configure \(client.apiKeyEnv) in the banner above to enable live LLM responses, or run local commands like `/graph audit`, `/map`, `/fleet`, or `/cost`."
     client.messages = [
       ADEChatMessage(
         role: "assistant",
-        content: "New conversation started on \(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model). Type a message, `/` for commands, or `@` for workspace files.",
-        reasoning: "Ready for live RPC turns against alien-harness."
+        content: readyNote,
+        reasoning: client.liveLlmEnabled
+          ? "Ready for live --live-llm RPC turns against alien-harness."
+          : "Connected in local-only mode; waiting for \(client.apiKeyEnv)."
       )
     ]
+  }
+
+  private func submitDraftPrompt() {
+    let trimmed = vm.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    if trimmed.hasPrefix("/goal ") || trimmed == "/goal" {
+      vm.showRightDock = true
+      vm.rightTab = "Goal"
+    }
+    client.sendPrompt(trimmed)
+    vm.draftPrompt = ""
   }
 
   // MARK: - Left Column: DSH-Style Multi-Source Sessions Sidebar
@@ -521,6 +545,56 @@ public struct ADEDesktopView: View {
 
       Divider()
 
+      if !client.liveLlmEnabled && client.provider != "ollama" {
+        HStack(spacing: 10) {
+          Image(systemName: "key.fill")
+            .foregroundStyle(.orange)
+          VStack(alignment: .leading, spacing: 1) {
+            Text("\(client.apiKeyEnv) not configured — Live LLM is paused")
+              .font(.caption.bold())
+            Text("Local commands (/graph, /map, /fleet, /cost) work offline. Add your key to enable \(catalog.currentProvider?.name ?? client.provider) / \(client.modelId).")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          }
+          Spacer()
+          Button("Configure \(client.apiKeyEnv)") {
+            openModelsSheet()
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(.orange)
+          .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.12))
+        Divider()
+      }
+
+      if !client.lastError.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.red)
+            .font(.caption)
+          Text(ADESecretMasker.mask(client.lastError))
+            .font(.caption2)
+            .lineLimit(2)
+            .textSelection(.enabled)
+          Spacer()
+          Button {
+            client.lastError = ""
+          } label: {
+            Image(systemName: "xmark")
+              .font(.caption2)
+          }
+          .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color.red.opacity(0.10))
+        Divider()
+      }
+
       if vm.showTouchCanvas {
         AlienHarnessADETouchRootView(store: vm.touchStore)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -700,8 +774,7 @@ public struct ADEDesktopView: View {
           .lineLimit(1...5)
           .font(.body)
           .onSubmit {
-            client.sendPrompt(vm.draftPrompt)
-            vm.draftPrompt = ""
+            submitDraftPrompt()
           }
 
         HStack(spacing: 10) {
@@ -715,6 +788,9 @@ public struct ADEDesktopView: View {
           .pickerStyle(.segmented)
           .frame(width: 190)
           .controlSize(.small)
+          .onChange(of: client.activeMode) { _, newMode in
+            client.applyModeChange(newMode, apiKeyOverride: catalog.resolveApiKey(for: catalog.config.provider))
+          }
 
           Button {
             openModelsSheet()
@@ -742,8 +818,7 @@ public struct ADEDesktopView: View {
             .controlSize(.small)
           } else {
             Button {
-              client.sendPrompt(vm.draftPrompt)
-              vm.draftPrompt = ""
+              submitDraftPrompt()
             } label: {
               Label("Send", systemImage: "paperplane.fill")
             }
@@ -866,10 +941,18 @@ public struct ADEDesktopView: View {
             .controlSize(.small)
           case "Goal":
             Text("Goal: \(client.goal.goalId)").font(.caption.bold())
+            if !client.goal.objective.isEmpty {
+              Text(client.goal.objective)
+                .font(.caption2)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+            }
             ProgressView(value: client.goal.percent, total: 100)
             Text("Round \(client.goal.round)/\(client.goal.maxRounds) · Checks \(client.goal.checksPassed)/\(client.goal.checksRequired)")
               .font(.caption2)
-            Text("Status: \(client.goal.status)").font(.caption2).foregroundStyle(.secondary)
+            Text("Status: \(client.goal.status) · Spent: \(String(format: "$%.4f", Double(client.goal.spentMicroUsd) / 1_000_000.0))")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
           case "Team":
             ForEach(client.lanes) { lane in
               HStack {
@@ -1073,10 +1156,32 @@ public struct ADEDesktopView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-              Text("API Key Override (\(envKey), session-only; leave blank to use env)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-              SecureField("Optional API key override...", text: $vm.draftApiKey)
+              HStack {
+                Text("API Key (\(envKey), saved locally at ~/.config/alien-harness-desktop/secrets.json, chmod 0600)")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                Spacer()
+                if catalog.hasSavedOverride(for: envKey) {
+                  Button("Clear Saved Key") {
+                    catalog.clearSavedApiKey(envVar: envKey)
+                    let eff = catalog.resolveApiKey(for: catalog.config.provider)
+                    if catalog.config.provider == prov.id {
+                      client.switchModel(
+                        provider: catalog.config.provider,
+                        model: catalog.config.model,
+                        apiBase: catalog.config.apiBase,
+                        apiDialect: catalog.config.apiDialect,
+                        apiKeyEnv: catalog.config.apiKeyEnv,
+                        apiKeyOverride: eff.isEmpty ? nil : eff
+                      )
+                    }
+                  }
+                  .buttonStyle(.borderless)
+                  .font(.caption2)
+                  .foregroundStyle(.red)
+                }
+              }
+              SecureField(envSet ? "Configured (enter new key to replace)..." : "Enter \(envKey)...", text: $vm.draftApiKey)
                 .textFieldStyle(.roundedBorder)
             }
 
@@ -1125,13 +1230,14 @@ public struct ADEDesktopView: View {
           let dialect = vm.draftDialect
           let keyOv = vm.draftApiKey
           catalog.applySelection(providerId: pid, modelId: mid, customBase: base, dialect: dialect, apiKeyOverride: keyOv)
+          let effectiveKey = catalog.resolveApiKey(for: catalog.config.provider)
           client.switchModel(
             provider: catalog.config.provider,
             model: catalog.config.model,
             apiBase: catalog.config.apiBase,
             apiDialect: catalog.config.apiDialect,
             apiKeyEnv: catalog.config.apiKeyEnv,
-            apiKeyOverride: keyOv.isEmpty ? nil : keyOv
+            apiKeyOverride: effectiveKey.isEmpty ? nil : effectiveKey
           )
           vm.draftApiKey = ""
           vm.showModelsSheet = false

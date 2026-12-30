@@ -45,13 +45,14 @@ public struct ADECommandItem: Identifiable, Sendable {
 }
 
 public struct ADEGoalProgress: Sendable {
-  public var goalId: String = "ade-parity"
-  public var round: Int = 1
+  public var goalId: String = "none"
+  public var objective: String = ""
+  public var round: Int = 0
   public var maxRounds: Int = 8
-  public var checksPassed: Int = 4
-  public var checksRequired: Int = 6
-  public var status: String = "running"
-  public var spentMicroUsd: Int = 1200
+  public var checksPassed: Int = 0
+  public var checksRequired: Int = 4
+  public var status: String = "idle"
+  public var spentMicroUsd: Int = 0
   public var budgetMicroUsd: Int = 50000
 
   public var percent: Double {
@@ -112,6 +113,7 @@ public enum ADESecretMasker {
 }
 
 public enum ADERpcRouteKind: String, Sendable {
+  case assistantStart = "assistant-start"
   case chatStream = "chat-stream"
   case chatReasoning = "chat-reasoning"
   case chatMessageEnd = "chat-message-end"
@@ -147,6 +149,12 @@ public enum ADERpcParser {
       return (.toolActivity, obj)
     case "approval_request":
       return (.approvalModal, obj)
+    case "message_start":
+      if let msg = obj["message"] as? [String: Any],
+         (msg["role"] as? String) == "assistant" {
+        return (.assistantStart, obj)
+      }
+      return (.ignore, obj)
     case "message_update":
       if let ame = obj["assistantMessageEvent"] as? [String: Any],
          let kind = ame["type"] as? String {
@@ -164,6 +172,7 @@ public enum ADERpcParser {
 @Observable
 public final class HarnessRpcClient {
   public var connected: Bool = false
+  public var liveLlmEnabled: Bool = false
   public var busy: Bool = false
   public var sessionId: String = "disconnected"
   public var modelId: String = "deepseek-flash"
@@ -178,26 +187,19 @@ public final class HarnessRpcClient {
   public var invalidEventCount: Int = 0
   public var lastError: String = ""
   public var totalCostUsd: Double = 0.0
+  public var totalInputTokens: Int = 0
+  public var totalOutputTokens: Int = 0
+  public var totalCacheReadTokens: Int = 0
   public var cacheHitPct: Int = 0
 
   public var messages: [ADEChatMessage] = [
     ADEChatMessage(
       role: "assistant",
-      content: "Alien Harness ADE connected over Pure-Alien JSONL RPC. Switch panes via Cmd+K, Cmd+B, Cmd+J, or Cmd+Shift+G.",
+      content: "Alien Harness ADE connected over Pure-Alien JSONL RPC. Type a message, `/` for commands, or `@` for workspace files.",
       reasoning: "Initialized clean-room ADE shell with AGUL Desktop IR (13 panes, 6 scoped keybindings)."
     )
   ]
-  public var actionCards: [ADEActionCard] = [
-    ADEActionCard(
-      id: "card-1",
-      title: "Run Pure-Alien PIT gate across 8 leaf plugins",
-      tool: "bash",
-      risk: "medium",
-      status: "pending",
-      selectedOption: -1,
-      options: ["Run -O2 + PIT", "Check Only"]
-    )
-  ]
+  public var actionCards: [ADEActionCard] = []
   public var plugins: [ADEPluginItem] = [
     ADEPluginItem(id: "files", title: "Workspace Files", slot: "left", core: true, tier: "read", enabled: true, contract: "workspace-files"),
     ADEPluginItem(id: "sessions", title: "Sessions & Worktrees", slot: "left", core: true, tier: "read", enabled: true, contract: "session-panel"),
@@ -228,7 +230,17 @@ public final class HarnessRpcClient {
   private var reqCounter: Int = 0
   private var lastHarnessPath: String?
   private var lastApiKeyOverride: String?
+  private var expectingNewAssistantBubble: Bool = false
   public private(set) var workspacePath: String
+
+  nonisolated public static let localSlashCommands: Set<String> = [
+    "/graph", "/map", "/cost", "/fleet", "/recall", "/recall-hybrid", "/note",
+    "/branches", "/fork", "/switch", "/diff", "/merge", "/rewind", "/checkpoint",
+    "/worktree", "/index", "/fuzzy", "/verify", "/mode", "/budget", "/tree",
+    "/todo", "/pair", "/trajectory", "/principles", "/mcp", "/hooks", "/sandbox",
+    "/skills", "/help", "/spawn", "/spawn-branch", "/stop", "/reset", "/crash",
+    "/msg", "/lock", "/webfetch",
+  ]
 
   public init(workspacePath: String = FileManager.default.currentDirectoryPath) {
     self.workspacePath = workspacePath
@@ -241,6 +253,25 @@ public final class HarnessRpcClient {
     self.workspaceFiles = items.filter { !$0.hasPrefix(".") }.sorted()
   }
 
+  private static func isWritableMode(_ mode: String) -> Bool {
+    mode == "act" || mode == "architect"
+  }
+
+  private static func effectiveKey(provider: String, apiKeyEnv: String, override: String?) -> String {
+    if let ov = override?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
+      return ov
+    }
+    if !apiKeyEnv.isEmpty,
+       let envVal = ProcessInfo.processInfo.environment[apiKeyEnv]?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !envVal.isEmpty {
+      return envVal
+    }
+    if provider == "ollama" {
+      return "ollama-local"
+    }
+    return ""
+  }
+
   public func connect(
     harnessPath: String,
     provider: String? = nil,
@@ -248,7 +279,8 @@ public final class HarnessRpcClient {
     apiBase: String? = nil,
     apiDialect: String? = nil,
     apiKeyEnv: String? = nil,
-    apiKeyOverride: String? = nil
+    apiKeyOverride: String? = nil,
+    mode: String? = nil
   ) {
     disconnect()
     guard FileManager.default.isExecutableFile(atPath: harnessPath) else {
@@ -260,14 +292,19 @@ public final class HarnessRpcClient {
     let effBase = apiBase ?? self.apiBase
     let effDialect = apiDialect ?? self.apiDialect
     let effEnv = apiKeyEnv ?? self.apiKeyEnv
+    let effMode = mode ?? self.activeMode
+    let resolvedKey = Self.effectiveKey(provider: effProvider, apiKeyEnv: effEnv, override: apiKeyOverride)
+    let enableLive = !resolvedKey.isEmpty
 
     self.provider = effProvider
     self.modelId = effModel
     self.apiBase = effBase
     self.apiDialect = effDialect
     self.apiKeyEnv = effEnv
+    self.activeMode = effMode
     self.lastHarnessPath = harnessPath
-    self.lastApiKeyOverride = apiKeyOverride
+    self.lastApiKeyOverride = resolvedKey.isEmpty ? nil : resolvedKey
+    self.liveLlmEnabled = enableLive
 
     var args = [
       "--mode", "rpc",
@@ -283,15 +320,22 @@ public final class HarnessRpcClient {
     if !effEnv.isEmpty {
       args.append(contentsOf: ["--api-key-env", effEnv])
     }
+    if enableLive {
+      args.append("--live-llm")
+    }
+    if Self.isWritableMode(effMode) {
+      args.append(contentsOf: ["--allow-write", "--allow-bash"])
+    }
 
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: harnessPath)
     proc.arguments = args
-    if let ov = apiKeyOverride, !ov.isEmpty, !effEnv.isEmpty {
-      var env = ProcessInfo.processInfo.environment
-      env[effEnv] = ov
-      proc.environment = env
+    var env = ProcessInfo.processInfo.environment
+    if enableLive && !effEnv.isEmpty {
+      env[effEnv] = resolvedKey
     }
+    proc.environment = env
+
     let inPipe = Pipe()
     let outPipe = Pipe()
     let errPipe = Pipe()
@@ -309,18 +353,50 @@ public final class HarnessRpcClient {
       }
     }
 
+    errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+      let chunk = handle.availableData
+      if chunk.isEmpty { return }
+      if let text = String(data: chunk, encoding: .utf8) {
+        let masked = ADESecretMasker.mask(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !masked.isEmpty else { return }
+        Task { @MainActor in
+          guard let self = self, self.process === proc else { return }
+          for line in masked.split(whereSeparator: \.isNewline) {
+            let trimmed = String(line).trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty {
+              self.terminalLines.append("[rpc:stderr] \(trimmed)")
+              self.lastError = trimmed
+            }
+          }
+        }
+      }
+    }
+
+    proc.terminationHandler = { [weak self] terminated in
+      Task { @MainActor in
+        guard let self = self, self.process === terminated else { return }
+        self.process = nil
+        self.stdinHandle = nil
+        self.connected = false
+        self.busy = false
+        self.terminalLines.append("[rpc] exited status=\(terminated.terminationStatus)")
+      }
+    }
+
     do {
       try proc.run()
       self.process = proc
       self.stdinHandle = inPipe.fileHandleForWriting
       self.connected = true
       self.lastError = ""
-      self.terminalLines.append("[rpc] connected pid=\(proc.processIdentifier) model=\(effProvider)/\(effModel)")
+      let modeTag = enableLive ? "live-llm" : "local-only"
+      self.terminalLines.append("[rpc] connected pid=\(proc.processIdentifier) model=\(effProvider)/\(effModel) mode=\(effMode) (\(modeTag))")
       self.sendCommand(type: "get_state")
       self.sendCommand(type: "get_commands")
     } catch {
       self.lastError = "Failed to launch harness: \(error.localizedDescription)"
       self.connected = false
+      self.liveLlmEnabled = false
     }
   }
 
@@ -332,11 +408,14 @@ public final class HarnessRpcClient {
     apiKeyEnv: String,
     apiKeyOverride: String?
   ) {
+    let resolvedKey = Self.effectiveKey(provider: provider, apiKeyEnv: apiKeyEnv, override: apiKeyOverride)
+    let wouldEnableLive = !resolvedKey.isEmpty
     let needsReconnect =
       apiBase != self.apiBase
       || apiDialect != self.apiDialect
       || apiKeyEnv != self.apiKeyEnv
-      || (apiKeyOverride?.isEmpty == false && apiKeyOverride != self.lastApiKeyOverride)
+      || wouldEnableLive != self.liveLlmEnabled
+      || (wouldEnableLive && resolvedKey != (self.lastApiKeyOverride ?? ""))
 
     if needsReconnect, let h = lastHarnessPath {
       connect(
@@ -346,7 +425,8 @@ public final class HarnessRpcClient {
         apiBase: apiBase,
         apiDialect: apiDialect,
         apiKeyEnv: apiKeyEnv,
-        apiKeyOverride: apiKeyOverride
+        apiKeyOverride: resolvedKey.isEmpty ? nil : resolvedKey,
+        mode: self.activeMode
       )
       return
     }
@@ -361,13 +441,33 @@ public final class HarnessRpcClient {
     }
   }
 
-  public func disconnect() {
-    if let proc = process, proc.isRunning {
-      proc.terminate()
+  public func applyModeChange(_ newMode: String, apiKeyOverride: String?) {
+    let prevWritable = Self.isWritableMode(self.activeMode)
+    let nextWritable = Self.isWritableMode(newMode)
+    self.activeMode = newMode
+    if prevWritable != nextWritable, let h = lastHarnessPath {
+      connect(
+        harnessPath: h,
+        provider: self.provider,
+        model: self.modelId,
+        apiBase: self.apiBase,
+        apiDialect: self.apiDialect,
+        apiKeyEnv: self.apiKeyEnv,
+        apiKeyOverride: apiKeyOverride,
+        mode: newMode
+      )
     }
+  }
+
+  public func disconnect() {
+    let oldProc = process
     process = nil
     stdinHandle = nil
     connected = false
+    busy = false
+    if let proc = oldProc, proc.isRunning {
+      proc.terminate()
+    }
   }
 
   public func sendCommand(type: String, extra: [String: Any] = [:]) {
@@ -390,13 +490,74 @@ public final class HarnessRpcClient {
     guard !trimmed.isEmpty else { return }
     let masked = ADESecretMasker.mask(trimmed)
     messages.append(ADEChatMessage(role: "user", content: masked))
+    expectingNewAssistantBubble = true
+
     if trimmed == "/compact" {
       sendCommand(type: "compact")
-    } else if connected {
-      sendCommand(type: "prompt", extra: ["message": trimmed])
-    } else {
-      messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run live prompts."))
+      return
     }
+
+    if trimmed == "/goal" || trimmed.hasPrefix("/goal ") {
+      let objective = trimmed.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
+      if objective.isEmpty {
+        messages.append(ADEChatMessage(
+          role: "assistant",
+          content: "Usage: /goal <objective> — example: /goal Audit cache hit across 10 turns"
+        ))
+        return
+      }
+      let isContinuation = (goal.status == "running" && goal.objective == objective)
+      goal.goalId = isContinuation ? goal.goalId : "goal-\(Int(Date().timeIntervalSince1970) % 10000)"
+      goal.objective = objective
+      goal.round = isContinuation ? min(goal.maxRounds, goal.round + 1) : 1
+      goal.checksPassed = isContinuation ? goal.checksPassed : 0
+      goal.checksRequired = 4
+      goal.status = liveLlmEnabled ? "running" : "awaiting-key"
+
+      if !liveLlmEnabled {
+        messages.append(ADEChatMessage(
+          role: "assistant",
+          content: missingApiKeyMessage()
+        ))
+        return
+      }
+      if !connected {
+        messages.append(ADEChatMessage(
+          role: "assistant",
+          content: "[offline preview] Connect alien-harness --mode rpc to run live /goal turns."
+        ))
+        return
+      }
+      let goalPrompt = "Goal Mode [Round \(goal.round)/\(goal.maxRounds)] — Objective: \(objective)\n\nWork systematically on this objective using available tools in workspace \(workspacePath). Provide concrete findings, metrics, and next steps."
+      sendCommand(type: "prompt", extra: ["message": goalPrompt])
+      return
+    }
+
+    if trimmed.hasPrefix("/") {
+      let firstWord = String(trimmed.split(whereSeparator: \.isWhitespace).first ?? Substring(trimmed))
+      let isLocalCmd = Self.localSlashCommands.contains(firstWord)
+      let isSkillCmd = trimmed.hasPrefix("/skill:") && liveLlmEnabled
+      if isLocalCmd || isSkillCmd {
+        if connected {
+          sendCommand(type: "prompt", extra: ["message": trimmed])
+        } else {
+          messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run \(firstWord)."))
+        }
+        return
+      }
+    }
+
+    if !connected {
+      messages.append(ADEChatMessage(role: "assistant", content: "[offline preview] Connect alien-harness --mode rpc to run live prompts."))
+    } else if !liveLlmEnabled {
+      messages.append(ADEChatMessage(role: "assistant", content: missingApiKeyMessage()))
+    } else {
+      sendCommand(type: "prompt", extra: ["message": trimmed])
+    }
+  }
+
+  private func missingApiKeyMessage() -> String {
+    "Live LLM is paused because \(apiKeyEnv) is not configured for \(provider)/\(modelId).\n\nClick \"Configure \(apiKeyEnv)\" in the banner above (or open Providers & Models) to enter your key. Keys are saved locally at ~/.config/alien-harness-desktop/secrets.json with chmod 0600.\n\nLocal commands still work offline: /graph audit, /map, /fleet, /cost, /recall <terms>."
   }
 
   public func togglePlugin(id: String) {
@@ -435,15 +596,39 @@ public final class HarnessRpcClient {
       busy = true
     case .statusIdle:
       busy = false
+    case .assistantStart:
+      expectingNewAssistantBubble = true
     case .chatMessageEnd:
       busy = false
+      if (obj?["type"] as? String) == "turn_end",
+         let msg = obj?["message"] as? [String: Any],
+         let usage = msg["usage"] as? [String: Any] {
+        let inTok = Self.intValue(usage["input"])
+        let outTok = Self.intValue(usage["output"])
+        let cacheR = Self.intValue(usage["cacheRead"])
+        let costObj = usage["cost"] as? [String: Any]
+        let turnCost = Self.doubleValue(costObj?["total"])
+        totalInputTokens += inTok
+        totalOutputTokens += outTok
+        totalCacheReadTokens += cacheR
+        totalCostUsd += turnCost
+        let denom = totalInputTokens + totalCacheReadTokens
+        if denom > 0 {
+          cacheHitPct = Int((Double(totalCacheReadTokens) * 100.0 / Double(denom)).rounded())
+        }
+        if goal.status == "running" {
+          goal.checksPassed = min(goal.checksRequired, goal.checksPassed + 1)
+          goal.spentMicroUsd = Int((totalCostUsd * 1_000_000.0).rounded())
+        }
+      }
     case .chatStream:
       if let ame = obj?["assistantMessageEvent"] as? [String: Any],
          let delta = ame["delta"] as? String {
         let masked = ADESecretMasker.mask(delta)
-        if messages.last?.role == "assistant" {
+        if !expectingNewAssistantBubble && messages.last?.role == "assistant" {
           messages[messages.count - 1].content.append(masked)
         } else {
+          expectingNewAssistantBubble = false
           messages.append(ADEChatMessage(role: "assistant", content: masked))
         }
       }
@@ -451,9 +636,10 @@ public final class HarnessRpcClient {
       if let ame = obj?["assistantMessageEvent"] as? [String: Any],
          let delta = ame["delta"] as? String {
         let masked = ADESecretMasker.mask(delta)
-        if messages.last?.role == "assistant" {
+        if !expectingNewAssistantBubble && messages.last?.role == "assistant" {
           messages[messages.count - 1].reasoning.append(masked)
         } else {
+          expectingNewAssistantBubble = false
           messages.append(ADEChatMessage(role: "assistant", content: "", reasoning: masked))
         }
       }
@@ -473,8 +659,27 @@ public final class HarnessRpcClient {
     }
   }
 
+  private static func intValue(_ any: Any?) -> Int {
+    if let i = any as? Int { return i }
+    if let n = any as? NSNumber { return n.intValue }
+    return 0
+  }
+
+  private static func doubleValue(_ any: Any?) -> Double {
+    if let d = any as? Double { return d }
+    if let n = any as? NSNumber { return n.doubleValue }
+    return 0.0
+  }
+
   private func handleResponse(_ obj: [String: Any]) {
     let cmd = (obj["command"] as? String) ?? ""
+    if let ok = obj["success"] as? Bool, !ok {
+      let err = ADESecretMasker.mask((obj["error"] as? String) ?? "RPC command failed")
+      self.lastError = err
+      self.busy = false
+      terminalLines.append("[rpc:error] \(cmd): \(err)")
+      return
+    }
     guard let data = obj["data"] as? [String: Any] else { return }
     if cmd == "get_state" {
       if let sid = data["sessionId"] as? String { self.sessionId = sid }

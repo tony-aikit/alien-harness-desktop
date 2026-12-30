@@ -79,7 +79,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
 
     if let h = harnessPath, FileManager.default.isExecutableFile(atPath: h) {
       let cfg = catalog.config
-      let keyOv = catalog.apiKeyOverrides[cfg.apiKeyEnv]
+      let keyOv = catalog.resolveApiKey(for: cfg.provider)
       client.connect(
         harnessPath: h,
         provider: cfg.provider,
@@ -87,7 +87,8 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
         apiBase: cfg.apiBase,
         apiDialect: cfg.apiDialect,
         apiKeyEnv: cfg.apiKeyEnv,
-        apiKeyOverride: keyOv
+        apiKeyOverride: keyOv.isEmpty ? nil : keyOv,
+        mode: client.activeMode
       )
     }
 
@@ -153,6 +154,152 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+private final class RuntimeConfigBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cfg: ADEProtocolRuntimeConfig
+
+  init(_ cfg: ADEProtocolRuntimeConfig) {
+    self.cfg = cfg
+  }
+
+  func update(_ newCfg: ADEProtocolRuntimeConfig) {
+    lock.lock()
+    self.cfg = newCfg
+    lock.unlock()
+  }
+
+  func get() -> ADEProtocolRuntimeConfig {
+    lock.lock()
+    let copy = self.cfg
+    lock.unlock()
+    return copy
+  }
+}
+
+private final class MockOpenAISseServer: @unchecked Sendable {
+  private var listener: NWListener?
+  private let queue = DispatchQueue(label: "io.tuannx.ade.mock-sse")
+  private let lock = NSLock()
+  private var _port: UInt16 = 0
+  private var _sawAuthHeader = false
+
+  var port: UInt16 {
+    lock.lock()
+    let p = _port
+    lock.unlock()
+    return p
+  }
+
+  var sawAuthHeader: Bool {
+    lock.lock()
+    let v = _sawAuthHeader
+    lock.unlock()
+    return v
+  }
+
+  func start() async -> Bool {
+    do {
+      let params = NWParameters.tcp
+      params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+      let l = try NWListener(using: params)
+      l.newConnectionHandler = { [weak self] conn in
+        conn.start(queue: .global(qos: .userInitiated))
+        self?.serve(conn)
+      }
+      self.listener = l
+      return await withCheckedContinuation { cont in
+        final class FlagBox: @unchecked Sendable {
+          let lock = NSLock()
+          var done = false
+          func claim() -> Bool {
+            lock.lock()
+            let first = !done
+            done = true
+            lock.unlock()
+            return first
+          }
+        }
+        let flag = FlagBox()
+        l.stateUpdateHandler = { [weak self] state in
+          switch state {
+          case .ready:
+            if let p = l.port?.rawValue {
+              self?.lock.lock()
+              self?._port = p
+              self?.lock.unlock()
+            }
+            if flag.claim() { cont.resume(returning: true) }
+          case .failed, .cancelled:
+            if flag.claim() { cont.resume(returning: false) }
+          default:
+            break
+          }
+        }
+        l.start(queue: queue)
+      }
+    } catch {
+      return false
+    }
+  }
+
+  func stop() {
+    listener?.cancel()
+    listener = nil
+  }
+
+  private func serve(_ conn: NWConnection) {
+    final class Box: @unchecked Sendable { var buf = Data() }
+    let box = Box()
+
+    @Sendable func readMore() {
+      conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+        if let d = data, !d.isEmpty { box.buf.append(d) }
+        let sep = Data("\r\n\r\n".utf8)
+        if let range = box.buf.range(of: sep) {
+          let hdrStr = String(decoding: box.buf[..<range.lowerBound], as: UTF8.self)
+          var contentLen = 0
+          var hasAuth = false
+          for line in hdrStr.components(separatedBy: "\r\n") {
+            let low = line.lowercased()
+            if low.hasPrefix("content-length:") {
+              contentLen = Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0
+            } else if low.hasPrefix("authorization: bearer ") {
+              hasAuth = true
+            }
+          }
+          let bodyLen = box.buf[range.upperBound...].count
+          if bodyLen >= contentLen || isComplete {
+            if hasAuth {
+              self?.lock.lock()
+              self?._sawAuthHeader = true
+              self?.lock.unlock()
+            }
+            let sseBody = [
+              "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"Checking cache metrics.\"},\"finish_reason\":null}]}\n\n",
+              "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Goal audit complete: 10 turns evaluated, cache hit 80%.\"},\"finish_reason\":null}]}\n\n",
+              "data: {\"id\":\"cmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":40,\"total_tokens\":1040,\"prompt_cache_hit_tokens\":800,\"prompt_cache_miss_tokens\":200,\"prompt_tokens_details\":{\"cached_tokens\":800}}}\n\n",
+              "data: [DONE]\n\n",
+            ].joined()
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nContent-Length: \(sseBody.utf8.count)\r\n\r\n\(sseBody)"
+            if let out = resp.data(using: .utf8) {
+              conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+            } else {
+              conn.cancel()
+            }
+            return
+          }
+        }
+        if isComplete || error != nil || box.buf.count > 1_048_576 {
+          conn.cancel()
+        } else {
+          readMore()
+        }
+      }
+    }
+    readMore()
+  }
+}
+
 @main
 enum AlienHarnessADEntry {
   private static let defaultHarness = "/Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien-harness/build/alien-harness"
@@ -164,21 +311,40 @@ enum AlienHarnessADEntry {
 
     if args.contains("--smoke-rpc") {
       let harness = explicitHarness ?? defaultHarness
-      let exitCode = MainActor.assumeIsolated {
-        runSmokeRpc(harnessPath: harness, workspace: workspace)
+      let sem = DispatchSemaphore(value: 0)
+      final class CodeBox: @unchecked Sendable { var code: Int32 = 1 }
+      let box = CodeBox()
+      Task { @MainActor in
+        box.code = await runSmokeRpc(harnessPath: harness, workspace: workspace)
+        sem.signal()
       }
-      exit(exitCode)
+      while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+      }
+      exit(box.code)
     }
 
     if args.contains("--acp") {
       let harness = explicitHarness ?? defaultHarness
-      let prov = flagValue("--provider", in: args) ?? "deepseek"
-      let mod = flagValue("--model", in: args) ?? "deepseek-flash"
+      let (providers, runtimeCfg) = MainActor.assumeIsolated { () -> ([CatalogProvider], ADEProtocolRuntimeConfig) in
+        let cat = ModelCatalogStore(workspacePath: workspace)
+        let prov = flagValue("--provider", in: args) ?? cat.config.provider
+        let mod = flagValue("--model", in: args) ?? cat.config.model
+        let pObj = cat.provider(for: prov)
+        let envKey = pObj?.envKey ?? cat.config.apiKeyEnv
+        let base = flagValue("--api-base", in: args) ?? (prov == cat.config.provider ? cat.config.apiBase : (pObj?.apiBase ?? ""))
+        let dialect = prov == cat.config.provider ? cat.config.apiDialect : (pObj?.dialect ?? "openai")
+        let key = cat.resolveApiKey(envVar: envKey)
+        return (cat.providers, ADEProtocolRuntimeConfig(provider: prov, model: mod, apiBase: base, apiDialect: dialect, apiKeyEnv: envKey, apiKey: key))
+      }
+      let box = RuntimeConfigBox(runtimeCfg)
       let router = DualProtocolRouter(
         harnessPath: harness,
         workspacePath: workspace,
-        defaultProvider: prov,
-        defaultModel: mod
+        catalogProviders: providers,
+        defaultProvider: runtimeCfg.provider,
+        defaultModel: runtimeCfg.model,
+        runtimeConfigProvider: { box.get() }
       )
       router.runAcpStdio()
       exit(0)
@@ -186,15 +352,25 @@ enum AlienHarnessADEntry {
 
     if args.contains("--mcp") {
       let harness = explicitHarness ?? defaultHarness
-      let prov = flagValue("--provider", in: args) ?? "deepseek"
-      let mod = flagValue("--model", in: args) ?? "deepseek-flash"
-      let providers = MainActor.assumeIsolated { ModelCatalogStore(workspacePath: workspace).providers }
+      let (providers, runtimeCfg) = MainActor.assumeIsolated { () -> ([CatalogProvider], ADEProtocolRuntimeConfig) in
+        let cat = ModelCatalogStore(workspacePath: workspace)
+        let prov = flagValue("--provider", in: args) ?? cat.config.provider
+        let mod = flagValue("--model", in: args) ?? cat.config.model
+        let pObj = cat.provider(for: prov)
+        let envKey = pObj?.envKey ?? cat.config.apiKeyEnv
+        let base = flagValue("--api-base", in: args) ?? (prov == cat.config.provider ? cat.config.apiBase : (pObj?.apiBase ?? ""))
+        let dialect = prov == cat.config.provider ? cat.config.apiDialect : (pObj?.dialect ?? "openai")
+        let key = cat.resolveApiKey(envVar: envKey)
+        return (cat.providers, ADEProtocolRuntimeConfig(provider: prov, model: mod, apiBase: base, apiDialect: dialect, apiKeyEnv: envKey, apiKey: key))
+      }
+      let box = RuntimeConfigBox(runtimeCfg)
       let router = DualProtocolRouter(
         harnessPath: harness,
         workspacePath: workspace,
         catalogProviders: providers,
-        defaultProvider: prov,
-        defaultModel: mod
+        defaultProvider: runtimeCfg.provider,
+        defaultModel: runtimeCfg.model,
+        runtimeConfigProvider: { box.get() }
       )
       router.runMcpStdio()
       exit(0)
@@ -249,12 +425,32 @@ enum AlienHarnessADEntry {
       client.apiKeyEnv = catalog.config.apiKeyEnv
       let vm = ADEViewModel()
       let sessionStore = SessionStore()
+      let cfgBox = RuntimeConfigBox(ADEProtocolRuntimeConfig(
+        provider: catalog.config.provider,
+        model: catalog.config.model,
+        apiBase: catalog.config.apiBase,
+        apiDialect: catalog.config.apiDialect,
+        apiKeyEnv: catalog.config.apiKeyEnv,
+        apiKey: catalog.resolveApiKey(for: catalog.config.provider)
+      ))
+      catalog.onConfigChanged = { [weak catalog] in
+        guard let c = catalog else { return }
+        cfgBox.update(ADEProtocolRuntimeConfig(
+          provider: c.config.provider,
+          model: c.config.model,
+          apiBase: c.config.apiBase,
+          apiDialect: c.config.apiDialect,
+          apiKeyEnv: c.config.apiKeyEnv,
+          apiKey: c.resolveApiKey(for: c.config.provider)
+        ))
+      }
       let router = DualProtocolRouter(
         harnessPath: harness ?? defaultHarness,
         workspacePath: workspace,
         catalogProviders: catalog.providers,
         defaultProvider: catalog.config.provider,
         defaultModel: catalog.config.model,
+        runtimeConfigProvider: { cfgBox.get() },
         sessionSnapshotProvider: {
           MainActor.assumeIsolated { sessionStore.sessions }
         }
@@ -289,43 +485,87 @@ enum AlienHarnessADEntry {
 
   @MainActor
   private static func runSmokeProtocols(harnessPath: String, workspace: String) async -> Int32 {
-    let router = DualProtocolRouter(
+    let mockSse = MockOpenAISseServer()
+    let mockStarted = await mockSse.start()
+    defer { mockSse.stop() }
+    let mockBase = "http://127.0.0.1:\(mockSse.port)/v1"
+
+    let liveRouter = DualProtocolRouter(
       harnessPath: harnessPath,
       workspacePath: workspace,
       catalogProviders: ModelCatalogStore.builtinDefaults,
       defaultProvider: "deepseek",
-      defaultModel: "deepseek-flash"
+      defaultModel: "deepseek-flash",
+      runtimeConfigProvider: {
+        ADEProtocolRuntimeConfig(
+          provider: "deepseek",
+          model: "deepseek-flash",
+          apiBase: mockBase,
+          apiDialect: "openai",
+          apiKeyEnv: "ADE_SMOKE_TEST_KEY",
+          apiKey: "sk-smoke-test-1234567890"
+        )
+      }
     )
 
-    // 1. Router ACP v1 lifecycle
-    let acpInit = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}")
-    let acpNew = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"\(workspace)\"}}")
-    let acpUnk = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/x\"}")
-    let acpPrompt = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hello sk-1234567890\"}]}}")
+    // 1. Router ACP v1 lifecycle (including live --live-llm streaming!)
+    let acpInit = liveRouter.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}")
+    let acpNew = liveRouter.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"\(workspace)\"}}")
+    let acpUnk = liveRouter.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/x\"}")
+    let acpPrompt = liveRouter.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hello sk-1234567890\"}]}}")
+    let acpLiveReply = acpPrompt.responses.first ?? ""
     let acpRouterOk = (acpInit.responses.first?.contains("\"protocolVersion\":1") == true)
       && (acpNew.responses.first?.contains("deepseek/deepseek-flash") == true)
       && (acpUnk.responses.first?.contains("-32601") == true)
       && (acpPrompt.responses.count == 2)
-      && (acpPrompt.responses.first?.contains("sk-1234567890") == false)
+      && (acpLiveReply.contains("sk-1234567890") == false)
+      && (acpLiveReply.contains("Goal audit complete: 10 turns evaluated, cache hit 80%.") == true)
 
-    // 2. Router MCP 2025-03-26 lifecycle
-    let mcpInit = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}")
-    let mcpPing = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
-    let mcpTools = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}")
-    let mcpCallMask = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_mask_secrets\",\"arguments\":{\"text\":\"key=sk-1234567890\"}}}")
-    let mcpCallProv = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_list_providers\",\"arguments\":{}}}")
-    let mcpResList = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/list\"}")
-    let mcpResRead = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"ade://config/default\"}}")
+    // 2. Router MCP 2025-03-26 lifecycle (including live alien_harness_prompt!)
+    let mcpInit = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}")
+    let mcpPing = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+    let mcpTools = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}")
+    let mcpCallMask = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_mask_secrets\",\"arguments\":{\"text\":\"key=sk-1234567890\"}}}")
+    let mcpCallProv = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_list_providers\",\"arguments\":{}}}")
+    let mcpCallPrompt = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"alien_harness_prompt\",\"arguments\":{\"prompt\":\"evaluate cache hit\"}}}")
+    let mcpResList = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/list\"}")
+    let mcpResRead = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"ade://config/default\"}}")
     let mcpRouterOk = (mcpInit.responses.first?.contains("\"2025-03-26\"") == true)
       && (mcpPing.responses.first?.contains("\"result\":{}") == true)
       && (mcpTools.responses.first?.contains("ade_query_sessions") == true)
       && (mcpCallMask.responses.first?.contains("[REDACTED]") == true)
       && (mcpCallProv.responses.first?.contains("deepseek-flash") == true)
+      && (mcpCallPrompt.responses.first?.contains("Goal audit complete: 10 turns evaluated, cache hit 80%.") == true)
       && (mcpResList.responses.first?.contains("ade://config/default") == true)
       && (mcpResRead.responses.first?.contains("deepseek-flash") == true)
 
+    // 2b. Missing-key guard + offline local slash command (/cost) over MCP
+    let offlineRouter = DualProtocolRouter(
+      harnessPath: harnessPath,
+      workspacePath: workspace,
+      catalogProviders: ModelCatalogStore.builtinDefaults,
+      defaultProvider: "deepseek",
+      defaultModel: "deepseek-flash",
+      runtimeConfigProvider: {
+        ADEProtocolRuntimeConfig(
+          provider: "deepseek",
+          model: "deepseek-flash",
+          apiBase: "https://api.deepseek.com",
+          apiDialect: "openai",
+          apiKeyEnv: "ADE_NONEXISTENT_SMOKE_KEY",
+          apiKey: ""
+        )
+      }
+    )
+    let acpNoKey = offlineRouter.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s2\",\"prompt\":[{\"type\":\"text\",\"text\":\"hi\"}]}}")
+    let mcpCost = offlineRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"alien_harness_prompt\",\"arguments\":{\"prompt\":\"/cost\"}}}")
+    let missingKeyAcpOk = (acpNoKey.responses.first?.contains("missing ADE_NONEXISTENT_SMOKE_KEY") == true)
+      && (acpNoKey.responses.first?.contains("Dispatched durable task") == false)
+    let offlineCostOk = (mcpCost.responses.first?.contains("isError\":false") == true)
+      && (mcpCost.responses.first?.contains("missing ADE_NONEXISTENT_SMOKE_KEY") == false)
+
     // 3. Parallel live loopback servers (ACP TCP + MCP Streamable HTTP)
-    let mgr = ProtocolServerManager(router: router)
+    let mgr = ProtocolServerManager(router: liveRouter)
     mgr.acpPort = 17341
     mgr.mcpPort = 17342
     mgr.startBoth()
@@ -397,11 +637,14 @@ enum AlienHarnessADEntry {
       } catch {}
     }
 
-    let ok = acpRouterOk && mcpRouterOk && tcpOk && httpOk && harnessAcpOk
+    let ok = mockStarted && acpRouterOk && mcpRouterOk && missingKeyAcpOk && offlineCostOk && tcpOk && httpOk && harnessAcpOk
     let summary: [String: Any] = [
       "ok": ok,
       "acpRouterOk": acpRouterOk,
       "mcpRouterOk": mcpRouterOk,
+      "liveLlmAcpMcpOk": (acpLiveReply.contains("Goal audit complete") && (mcpCallPrompt.responses.first?.contains("Goal audit complete") == true)),
+      "missingKeyAcpOk": missingKeyAcpOk,
+      "offlineCostOk": offlineCostOk,
       "liveAcpTcpOk": tcpOk,
       "liveMcpHttpOk": httpOk,
       "liveHarnessAcpOk": harnessAcpOk,
@@ -538,7 +781,7 @@ enum AlienHarnessADEntry {
   }
 
   @MainActor
-  private static func runSmokeRpc(harnessPath: String, workspace: String) -> Int32 {
+  private static func runSmokeRpc(harnessPath: String, workspace: String) async -> Int32 {
     let start = Date()
     let touchStore = AlienHarnessADETouchStore()
     let touchRev = touchStore.snapshot.revision
@@ -586,9 +829,68 @@ enum AlienHarnessADEntry {
       return 1
     }
 
+    // End-to-end live --live-llm /goal test against loopback OpenAI-compatible SSE server
+    let mockSse = MockOpenAISseServer()
+    let mockStarted = await mockSse.start()
+    defer { mockSse.stop() }
+
+    let liveClient = HarnessRpcClient(workspacePath: workspace)
+    var liveLlmGoalOk = false
+    if mockStarted {
+      liveClient.connect(
+        harnessPath: harnessPath,
+        provider: "deepseek",
+        model: "deepseek-flash",
+        apiBase: "http://127.0.0.1:\(mockSse.port)/v1",
+        apiDialect: "openai",
+        apiKeyEnv: "ADE_SMOKE_TEST_KEY",
+        apiKeyOverride: "sk-smoke-test-1234567890",
+        mode: "plan"
+      )
+      liveClient.sendPrompt("/goal Rà soát hiện trạng và đánh giá cache hit qua 10 turns")
+      for _ in 0..<80 {
+        if liveClient.cacheHitPct > 0
+          && (liveClient.messages.last?.content.contains("Goal audit complete: 10 turns evaluated, cache hit 80%.") == true) {
+          break
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+      }
+      let lastMsg = liveClient.messages.last
+      liveLlmGoalOk = liveClient.liveLlmEnabled
+        && mockSse.sawAuthHeader
+        && (lastMsg?.role == "assistant")
+        && (lastMsg?.content.contains("Goal audit complete: 10 turns evaluated, cache hit 80%.") == true)
+        && (lastMsg?.content.contains("Dispatched durable task") == false)
+        && (lastMsg?.reasoning.contains("Checking cache metrics.") == true)
+        && liveClient.cacheHitPct > 0
+        && liveClient.goal.status == "running"
+        && liveClient.goal.objective.contains("cache hit")
+      liveClient.disconnect()
+    }
+
+    // Missing-key guard check (must NOT dispatch to offline builder-1 stub)
+    let noKeyClient = HarnessRpcClient(workspacePath: workspace)
+    noKeyClient.connect(
+      harnessPath: harnessPath,
+      provider: "deepseek",
+      model: "deepseek-flash",
+      apiBase: "https://api.deepseek.com",
+      apiDialect: "openai",
+      apiKeyEnv: "ADE_NONEXISTENT_TEST_KEY",
+      apiKeyOverride: nil,
+      mode: "plan"
+    )
+    noKeyClient.sendPrompt("/goal test missing key")
+    let noKeyReply = noKeyClient.messages.last?.content ?? ""
+    let missingKeyGuardOk = !noKeyClient.liveLlmEnabled
+      && noKeyReply.contains("ADE_NONEXISTENT_TEST_KEY")
+      && !noKeyReply.contains("Dispatched durable task")
+      && noKeyClient.goal.status == "awaiting-key"
+    noKeyClient.disconnect()
+
     let elapsedMs = Int(Date().timeIntervalSince(start) * 1000.0)
     let defaultOk = (client.provider == "deepseek" && client.modelId == "deepseek-flash")
-    let ok = failClosedOk && maskOk && defaultOk && client.sessionId != "disconnected" && client.commands.count > 0
+    let ok = failClosedOk && maskOk && defaultOk && client.sessionId != "disconnected" && client.commands.count > 0 && liveLlmGoalOk && missingKeyGuardOk
     let result: [String: Any] = [
       "ok": ok,
       "sessionId": client.sessionId,
@@ -598,6 +900,10 @@ enum AlienHarnessADEntry {
       "commandsCount": client.commands.count,
       "failClosedInvalidCheck": failClosedOk,
       "secretMaskCheck": maskOk,
+      "liveLlmGoalOk": liveLlmGoalOk,
+      "liveLlmCacheHitPct": liveClient.cacheHitPct,
+      "liveLlmGoalStatus": liveClient.goal.status,
+      "missingKeyGuardOk": missingKeyGuardOk,
       "touchStoreRevision": touchRev,
       "elapsedMs": elapsedMs,
     ]

@@ -7,6 +7,31 @@ public struct ProtocolHandleOutput: Sendable {
   public let summary: String
 }
 
+public struct ADEProtocolRuntimeConfig: Sendable {
+  public let provider: String
+  public let model: String
+  public let apiBase: String
+  public let apiDialect: String
+  public let apiKeyEnv: String
+  public let apiKey: String
+
+  public init(
+    provider: String,
+    model: String,
+    apiBase: String = "https://api.deepseek.com",
+    apiDialect: String = "openai",
+    apiKeyEnv: String = "DEEPSEEK_API_KEY",
+    apiKey: String = ""
+  ) {
+    self.provider = provider
+    self.model = model
+    self.apiBase = apiBase
+    self.apiDialect = apiDialect
+    self.apiKeyEnv = apiKeyEnv
+    self.apiKey = apiKey
+  }
+}
+
 public final class DualProtocolRouter: @unchecked Sendable {
   public let harnessPath: String
   public let workspacePath: String
@@ -15,6 +40,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
   private let catalogProviders: [CatalogProvider]
   private let defaultProvider: String
   private let defaultModel: String
+  private let runtimeConfigProvider: @Sendable () -> ADEProtocolRuntimeConfig
   private let sessionSnapshotProvider: @Sendable () -> [ImportedSession]
 
   public init(
@@ -23,6 +49,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
     catalogProviders: [CatalogProvider] = [],
     defaultProvider: String = "deepseek",
     defaultModel: String = "deepseek-flash",
+    runtimeConfigProvider: (@Sendable () -> ADEProtocolRuntimeConfig)? = nil,
     sessionSnapshotProvider: @escaping @Sendable () -> [ImportedSession] = { [] }
   ) {
     self.harnessPath = harnessPath
@@ -30,6 +57,17 @@ public final class DualProtocolRouter: @unchecked Sendable {
     self.catalogProviders = catalogProviders
     self.defaultProvider = defaultProvider
     self.defaultModel = defaultModel
+    self.runtimeConfigProvider = runtimeConfigProvider ?? {
+      let envVar = defaultProvider == "deepseek" ? "DEEPSEEK_API_KEY" : "\(defaultProvider.uppercased())_API_KEY"
+      return ADEProtocolRuntimeConfig(
+        provider: defaultProvider,
+        model: defaultModel,
+        apiBase: defaultProvider == "deepseek" ? "https://api.deepseek.com" : "",
+        apiDialect: defaultProvider == "anthropic" ? "anthropic" : (defaultProvider == "google" ? "google" : "openai"),
+        apiKeyEnv: envVar,
+        apiKey: ProcessInfo.processInfo.environment[envVar] ?? ""
+      )
+    }
     self.sessionSnapshotProvider = sessionSnapshotProvider
   }
 
@@ -354,32 +392,138 @@ public final class DualProtocolRouter: @unchecked Sendable {
   }
 
   private func queryHarnessState() -> String {
+    let cfg = runtimeConfigProvider()
     guard FileManager.default.isExecutableFile(atPath: harnessPath) else {
-      return jsonString(["ok": false, "provider": defaultProvider, "model": defaultModel, "note": "harness binary unavailable"])
+      return jsonString(["ok": false, "provider": cfg.provider, "model": cfg.model, "note": "harness binary unavailable"])
     }
     let req = "{\"id\":\"1\",\"type\":\"get_state\"}\n{\"id\":\"2\",\"type\":\"get_commands\"}\n"
-    let out = runSubprocess(
+    let (out, _) = runSubprocessPair(
       executable: harnessPath,
-      args: ["--mode", "rpc", "--no-session", "--provider", defaultProvider, "--model", defaultModel, "--workspace", workspacePath],
+      args: ["--mode", "rpc", "--no-session", "--provider", cfg.provider, "--model", cfg.model, "--workspace", workspacePath],
       stdinText: req
     )
     return out.isEmpty ? jsonString(["ok": false, "error": "empty_rpc_response"]) : out
   }
 
   private func runHarnessQuickPrompt(prompt: String) -> String {
-    let safePrompt = ADESecretMasker.mask(prompt)
-    return "Alien Harness ADE (model=\(defaultProvider)/\(defaultModel), mode=acp-v1) accepted prompt: \(safePrompt)"
+    let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "Empty prompt." }
+    let cfg = runtimeConfigProvider()
+    guard FileManager.default.isExecutableFile(atPath: harnessPath) else {
+      return "Harness binary unavailable at \(harnessPath)."
+    }
+
+    let firstWord = String(trimmed.split(whereSeparator: \.isWhitespace).first ?? Substring(trimmed))
+    let isLocalSlash = trimmed.hasPrefix("/") && HarnessRpcClient.localSlashCommands.contains(firstWord)
+    let isGoal = (trimmed == "/goal" || trimmed.hasPrefix("/goal "))
+
+    var effectiveKey = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    if effectiveKey.isEmpty && !cfg.apiKeyEnv.isEmpty {
+      effectiveKey = ProcessInfo.processInfo.environment[cfg.apiKeyEnv]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    if effectiveKey.isEmpty && cfg.provider == "ollama" {
+      effectiveKey = "ollama-local"
+    }
+
+    let promptToSend: String
+    if isGoal {
+      let objective = trimmed.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
+      if objective.isEmpty {
+        return "Usage: /goal <objective>"
+      }
+      if effectiveKey.isEmpty {
+        return "Live LLM unavailable: missing \(cfg.apiKeyEnv) for \(cfg.provider)/\(cfg.model). Configure it in Alien Harness ADE (Providers & Models) or export \(cfg.apiKeyEnv). Local commands like /graph audit, /map, /fleet, /cost work without an API key."
+      }
+      promptToSend = "Goal Mode [Round 1/8] — Objective: \(objective)\n\nWork systematically on this objective using available tools in workspace \(workspacePath). Provide concrete findings, metrics, and next steps."
+    } else if isLocalSlash {
+      promptToSend = trimmed
+    } else {
+      if effectiveKey.isEmpty {
+        return "Live LLM unavailable: missing \(cfg.apiKeyEnv) for \(cfg.provider)/\(cfg.model). Configure it in Alien Harness ADE (Providers & Models) or export \(cfg.apiKeyEnv). Local commands like /graph audit, /map, /fleet, /cost work without an API key."
+      }
+      promptToSend = trimmed
+    }
+
+    var args = [
+      "--mode", "rpc",
+      "--no-session",
+      "--provider", cfg.provider,
+      "--model", cfg.model,
+      "--api-dialect", cfg.apiDialect,
+      "--workspace", workspacePath,
+    ]
+    if !cfg.apiBase.isEmpty {
+      args.append(contentsOf: ["--api-base", cfg.apiBase])
+    }
+    if !cfg.apiKeyEnv.isEmpty {
+      args.append(contentsOf: ["--api-key-env", cfg.apiKeyEnv])
+    }
+    var envOverrides: [String: String] = [:]
+    if !isLocalSlash && !effectiveKey.isEmpty {
+      args.append("--live-llm")
+      if !cfg.apiKeyEnv.isEmpty {
+        envOverrides[cfg.apiKeyEnv] = effectiveKey
+      }
+    }
+
+    let reqLine = jsonString(["id": "1", "type": "prompt", "message": promptToSend]) + "\n"
+    let (stdoutText, stderrText) = runSubprocessPair(
+      executable: harnessPath,
+      args: args,
+      stdinText: reqLine,
+      envOverrides: envOverrides
+    )
+
+    var streamed = ""
+    var fallbackText = ""
+    for line in stdoutText.split(whereSeparator: \.isNewline) {
+      let s = String(line)
+      guard let data = s.data(using: .utf8),
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let t = obj["type"] as? String else { continue }
+      if t == "message_update",
+         let ame = obj["assistantMessageEvent"] as? [String: Any],
+         (ame["type"] as? String) == "text_delta",
+         let delta = ame["delta"] as? String {
+        streamed.append(delta)
+      } else if t == "turn_end",
+                let msg = obj["message"] as? [String: Any],
+                let content = msg["content"] as? [[String: Any]] {
+        let joined = content.compactMap { ($0["type"] as? String) == "text" ? ($0["text"] as? String) : nil }.joined()
+        if !joined.isEmpty { fallbackText = joined }
+      }
+    }
+    let finalReply = !streamed.isEmpty ? streamed : fallbackText
+    if !finalReply.isEmpty {
+      return ADESecretMasker.mask(finalReply)
+    }
+    let safeErr = ADESecretMasker.mask(stderrText.trimmingCharacters(in: .whitespacesAndNewlines))
+    if !safeErr.isEmpty {
+      return "Harness error: \(safeErr)"
+    }
+    return "No response received from alien-harness (\(cfg.provider)/\(cfg.model))."
   }
 
-  private func runSubprocess(executable: String, args: [String], stdinText: String) -> String {
+  private func runSubprocessPair(
+    executable: String,
+    args: [String],
+    stdinText: String,
+    envOverrides: [String: String] = [:]
+  ) -> (String, String) {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: executable)
     proc.arguments = args
+    if !envOverrides.isEmpty {
+      var env = ProcessInfo.processInfo.environment
+      for (k, v) in envOverrides { env[k] = v }
+      proc.environment = env
+    }
     let inPipe = Pipe()
     let outPipe = Pipe()
+    let errPipe = Pipe()
     proc.standardInput = inPipe
     proc.standardOutput = outPipe
-    proc.standardError = Pipe()
+    proc.standardError = errPipe
     do {
       try proc.run()
       if let d = stdinText.data(using: .utf8) {
@@ -387,10 +531,11 @@ public final class DualProtocolRouter: @unchecked Sendable {
         try inPipe.fileHandleForWriting.close()
       }
       let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+      let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
       proc.waitUntilExit()
-      return String(data: data, encoding: .utf8) ?? ""
+      return (String(data: data, encoding: .utf8) ?? "", String(data: errData, encoding: .utf8) ?? "")
     } catch {
-      return ""
+      return ("", error.localizedDescription)
     }
   }
 
