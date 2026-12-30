@@ -1,0 +1,134 @@
+;;; src/plugins/model_registry.aln -- Clean-room models.dev-aligned LLM provider & model registry.
+;;; Pure-Alien (--strict-types --caps none) leaf module defaulting to deepseek/deepseek-flash.
+
+(module model_registry
+  (export
+    ProviderSpec make-providerspec providerspec-id providerspec-name
+    providerspec-dialect providerspec-api-base providerspec-env-key
+    ModelSpec make-modelspec modelspec-provider-id modelspec-id modelspec-name
+    modelspec-context-k modelspec-max-out-k modelspec-in-cents modelspec-out-cents
+    modelspec-reasoning modelspec-tool-call modelspec-vision
+    default-provider-id default-model-id default-providers default-models
+    find-provider models-for-provider valid-api-base?
+    resolve-provider-endpoint validate-provider-config)
+
+  ;; Standard provider descriptor aligned with models.dev metadata.
+  (struct ProviderSpec
+    (id str)
+    (name str)
+    (dialect str)
+    (api-base str)
+    (env-key str))
+
+  ;; Standard model metadata descriptor aligned with models.dev pricing and limits.
+  (struct ModelSpec
+    (provider-id str)
+    (id str)
+    (name str)
+    (context-k i64)
+    (max-out-k i64)
+    (in-cents i64)
+    (out-cents i64)
+    (reasoning bool)
+    (tool-call bool)
+    (vision bool))
+
+  ;; Default configured provider id (DeepSeek API).
+  (def default-provider-id () -> str "deepseek")
+
+  ;; Default configured model id (DeepSeek Flash).
+  (def default-model-id () -> str "deepseek-flash")
+
+  ;; Curated models.dev-aligned provider registry (10 providers).
+  (def default-providers () -> (list ProviderSpec)
+    (list
+      (make-providerspec "deepseek" "DeepSeek" "openai" "https://api.deepseek.com" "DEEPSEEK_API_KEY")
+      (make-providerspec "anthropic" "Anthropic" "anthropic" "https://api.anthropic.com" "ANTHROPIC_API_KEY")
+      (make-providerspec "openai" "OpenAI" "openai" "https://api.openai.com/v1" "OPENAI_API_KEY")
+      (make-providerspec "google" "Google" "google" "https://generativelanguage.googleapis.com" "GEMINI_API_KEY")
+      (make-providerspec "openrouter" "OpenRouter" "openai" "https://openrouter.ai/api/v1" "OPENROUTER_API_KEY")
+      (make-providerspec "groq" "Groq" "openai" "https://api.groq.com/openai/v1" "GROQ_API_KEY")
+      (make-providerspec "mistral" "Mistral" "openai" "https://api.mistral.ai/v1" "MISTRAL_API_KEY")
+      (make-providerspec "together" "Together AI" "openai" "https://api.together.xyz/v1" "TOGETHER_API_KEY")
+      (make-providerspec "xai" "xAI" "openai" "https://api.x.ai/v1" "XAI_API_KEY")
+      (make-providerspec "ollama" "Ollama" "openai" "http://127.0.0.1:11434/v1" "OLLAMA_API_KEY")))
+
+  ;; Curated active models synced from models.dev (prices in cents per 1M tokens).
+  (def default-models () -> (list ModelSpec)
+    (list
+      (make-modelspec "deepseek" "deepseek-flash" "DeepSeek V4.1 Flash" 1024 384 15 60 t t t)
+      (make-modelspec "deepseek" "deepseek-v4-pro" "DeepSeek V4 Pro" 1024 384 66 198 t t nil)
+      (make-modelspec "anthropic" "claude-sonnet-5" "Claude Sonnet 5" 200 64 300 1500 t t t)
+      (make-modelspec "anthropic" "claude-opus-5" "Claude Opus 5" 200 64 500 2500 t t t)
+      (make-modelspec "openai" "gpt-5.4" "GPT-5.4" 400 128 250 1000 t t t)
+      (make-modelspec "openai" "gpt-4o" "GPT-4o" 128 16 250 1000 nil t t)
+      (make-modelspec "google" "gemini-3.8-flash" "Gemini 3.8 Flash" 1024 64 30 250 t t t)
+      (make-modelspec "google" "gemini-3.5-flash-lite" "Gemini 3.5 Flash Lite" 1024 64 10 40 nil t t)
+      (make-modelspec "xai" "grok-4.3" "Grok 4.3" 256 32 300 1500 t t t)
+      (make-modelspec "mistral" "mistral-small-latest" "Mistral Small Latest" 128 32 10 30 nil t nil)))
+
+  ;; Empty sentinel provider returned when lookup misses.
+  (def- empty-provider () -> ProviderSpec
+    (make-providerspec "" "" "" "" ""))
+
+  ;; Look up a provider by exact id, returning (found . provider).
+  (def find-provider ((ps (list ProviderSpec)) (pid str)) -> (pair bool ProviderSpec)
+    (cond
+      ((null ps) (cons nil (empty-provider)))
+      ((equal (providerspec-id (car ps)) pid) (cons t (car ps)))
+      (t (find-provider (cdr ps) pid))))
+
+  ;; Filter models belonging to provider id pid.
+  (def models-for-provider ((ms (list ModelSpec)) (pid str)) -> (list ModelSpec)
+    (cond
+      ((null ms) nil)
+      ((equal (modelspec-provider-id (car ms)) pid)
+       (cons (car ms) (models-for-provider (cdr ms) pid)))
+      (t (models-for-provider (cdr ms) pid))))
+
+  ;; Return true when byte b is ASCII control or whitespace (<= 32 or 127).
+  (def- bad-url-byte? ((b i64)) -> bool
+    (or (fx<= b 32) (fx= b 127)))
+
+  ;; Scan url ensuring no control or whitespace bytes exist.
+  (def- url-bytes-clean? ((url str) (i i64) (n i64)) -> bool
+    (cond
+      ((fx>= i n) t)
+      ((bad-url-byte? (byte url i)) nil)
+      (t (url-bytes-clean? url (fx+ i 1) n))))
+
+  ;; Match exact prefix starting at index 0.
+  (def- starts-with-loop? ((s str) (pfx str) (i i64) (plen i64)) -> bool
+    (cond
+      ((fx>= i plen) t)
+      ((not (fx= (byte s i) (byte pfx i))) nil)
+      (t (starts-with-loop? s pfx (fx+ i 1) plen))))
+
+  ;; Return true when s begins with pfx.
+  (def- starts-with? ((s str) (pfx str)) -> bool
+    (let ((plen (len pfx)))
+      (if (fx< (len s) plen) nil (starts-with-loop? s pfx 0 plen))))
+
+  ;; Validate API base URL (https:// or loopback http://127.0.0.1 / http://localhost).
+  (def valid-api-base? ((url str)) -> bool
+    (let ((n (len url)))
+      (and (fx> n 0)
+           (url-bytes-clean? url 0 n)
+           (or (and (fx> n 8) (starts-with? url "https://"))
+               (and (fx> n 16) (starts-with? url "http://127.0.0.1"))
+               (and (fx> n 16) (starts-with? url "http://localhost"))))))
+
+  ;; Resolve endpoint URL, preferring valid custom-base; return "" if custom-base is invalid.
+  (def resolve-provider-endpoint ((p ProviderSpec) (custom-base str)) -> str
+    (cond
+      ((fx= (len custom-base) 0) (providerspec-api-base p))
+      ((valid-api-base? custom-base) custom-base)
+      (t "")))
+
+  ;; Fail-closed validation of provider id, non-empty model id, and resolved endpoint URL.
+  (def validate-provider-config ((ps (list ProviderSpec)) (pid str) (model-id str) (custom-base str))
+      -> bool
+    (let ((hit (find-provider ps pid)))
+      (and (car hit)
+           (fx> (len model-id) 0)
+           (valid-api-base? (resolve-provider-endpoint (cdr hit) custom-base))))))

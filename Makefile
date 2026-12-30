@@ -11,14 +11,17 @@ ALIEN_LIB := $(ALIEN_DIR)/lib
 PIT_JOBS ?= 4
 PIT_MIN_SCORE ?= 9000
 
-PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry
+PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry
 PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
 
-.PHONY: all agul-emit fmt-check check test pit touch-emit swift-build macos-app e2e bench verify clean
+.PHONY: all agul-emit sync-models fmt-check check test pit touch-emit swift-build macos-app e2e bench verify clean
 
-all: agul-emit check test touch-emit e2e swift-build macos-app
+all: agul-emit sync-models check test touch-emit e2e swift-build macos-app
+
+sync-models:
+	node scripts/sync_models_dev.mjs
 
 agul-emit:
 	AGUL_DESKTOP_DIST="$(AGUL_DESKTOP_DIST)" DSH_INVENTORY="$(DSH_INVENTORY)" node agul/generate_ade_spec.mjs

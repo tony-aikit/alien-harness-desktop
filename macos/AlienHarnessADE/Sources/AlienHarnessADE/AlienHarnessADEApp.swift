@@ -8,12 +8,20 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   private var window: NSWindow?
   private let client: HarnessRpcClient
   private let vm: ADEViewModel
+  private let catalog: ModelCatalogStore
   private let harnessPath: String?
   private let verifyWindow: Bool
 
-  init(client: HarnessRpcClient, vm: ADEViewModel, harnessPath: String?, verifyWindow: Bool) {
+  init(
+    client: HarnessRpcClient,
+    vm: ADEViewModel,
+    catalog: ModelCatalogStore,
+    harnessPath: String?,
+    verifyWindow: Bool
+  ) {
     self.client = client
     self.vm = vm
+    self.catalog = catalog
     self.harnessPath = harnessPath
     self.verifyWindow = verifyWindow
     super.init()
@@ -44,7 +52,17 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     if let h = harnessPath, FileManager.default.isExecutableFile(atPath: h) {
-      client.connect(harnessPath: h)
+      let cfg = catalog.config
+      let keyOv = catalog.apiKeyOverrides[cfg.apiKeyEnv]
+      client.connect(
+        harnessPath: h,
+        provider: cfg.provider,
+        model: cfg.model,
+        apiBase: cfg.apiBase,
+        apiDialect: cfg.apiDialect,
+        apiKeyEnv: cfg.apiKeyEnv,
+        apiKeyOverride: keyOv
+      )
     }
   }
 
@@ -66,7 +84,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     )
     win.title = "Alien Harness ADE"
     win.minSize = NSSize(width: 960, height: 600)
-    win.contentViewController = NSHostingController(rootView: ADEDesktopView(client: client, vm: vm))
+    win.contentViewController = NSHostingController(rootView: ADEDesktopView(client: client, vm: vm, catalog: catalog))
     win.setContentSize(NSSize(width: 1280, height: 820))
     win.isReleasedWhenClosed = false
     return win
@@ -113,13 +131,23 @@ enum AlienHarnessADEntry {
 
     let verifyWin = args.contains("--verify-window")
     let harness = explicitHarness ?? (FileManager.default.isExecutableFile(atPath: defaultHarness) ? defaultHarness : nil)
+    let cliProvider = flagValue("--provider", in: args)
+    let cliModel = flagValue("--model", in: args)
 
     MainActor.assumeIsolated {
       let app = NSApplication.shared
       app.setActivationPolicy(.regular)
+      let catalog = ModelCatalogStore(workspacePath: workspace)
+      if let p = cliProvider { catalog.config.provider = p }
+      if let m = cliModel { catalog.config.model = m }
       let client = HarnessRpcClient(workspacePath: workspace)
+      client.provider = catalog.config.provider
+      client.modelId = catalog.config.model
+      client.apiBase = catalog.config.apiBase
+      client.apiDialect = catalog.config.apiDialect
+      client.apiKeyEnv = catalog.config.apiKeyEnv
       let vm = ADEViewModel()
-      let delegate = ADEAppDelegate(client: client, vm: vm, harnessPath: harness, verifyWindow: verifyWin)
+      let delegate = ADEAppDelegate(client: client, vm: vm, catalog: catalog, harnessPath: harness, verifyWindow: verifyWin)
       app.delegate = delegate
       withExtendedLifetime(delegate) {
         app.run()
@@ -137,6 +165,7 @@ enum AlienHarnessADEntry {
     let start = Date()
     let touchStore = AlienHarnessADETouchStore()
     let touchRev = touchStore.snapshot.revision
+    let catalog = ModelCatalogStore(workspacePath: workspace)
 
     let client = HarnessRpcClient(workspacePath: workspace)
     client.handleLine("{not-valid-json")
@@ -151,7 +180,12 @@ enum AlienHarnessADEntry {
 
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: harnessPath)
-    proc.arguments = ["--mode", "rpc", "--no-session", "--workspace", workspace]
+    proc.arguments = [
+      "--mode", "rpc", "--no-session",
+      "--provider", catalog.config.provider,
+      "--model", catalog.config.model,
+      "--workspace", workspace,
+    ]
     let inPipe = Pipe()
     let outPipe = Pipe()
     proc.standardInput = inPipe
@@ -176,12 +210,14 @@ enum AlienHarnessADEntry {
     }
 
     let elapsedMs = Int(Date().timeIntervalSince(start) * 1000.0)
-    let ok = failClosedOk && maskOk && client.sessionId != "disconnected" && client.commands.count > 0
+    let defaultOk = (client.provider == "deepseek" && client.modelId == "deepseek-flash")
+    let ok = failClosedOk && maskOk && defaultOk && client.sessionId != "disconnected" && client.commands.count > 0
     let result: [String: Any] = [
       "ok": ok,
       "sessionId": client.sessionId,
       "provider": client.provider,
       "model": client.modelId,
+      "catalogProvidersCount": catalog.providers.count,
       "commandsCount": client.commands.count,
       "failClosedInvalidCheck": failClosedOk,
       "secretMaskCheck": maskOk,

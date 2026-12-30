@@ -1,0 +1,9 @@
+{
+  "registrySource": "https://models.dev/api.json",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "apiBase": "https://api.deepseek.com",
+  "apiDialect": "openai",
+  "apiKeyEnv": "DEEPSEEK_API_KEY",
+  "thinkingLevel": "high"
+}

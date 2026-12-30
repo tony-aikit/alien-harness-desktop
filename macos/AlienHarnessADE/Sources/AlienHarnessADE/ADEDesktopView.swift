@@ -8,12 +8,18 @@ public final class ADEViewModel {
   public var showSidebar = true
   public var showBottomDrawer = true
   public var showPalette = false
+  public var showModelsSheet = false
   public var showTouchCanvas = false
   public var sidebarTab = "Files"
   public var rightTab = "CodeGraph"
   public var bottomTab = "Team"
   public var draftPrompt = ""
   public var paletteQuery = ""
+  public var providerSearch = ""
+  public var modelSearch = ""
+  public var draftApiBase = ""
+  public var draftDialect = "openai"
+  public var draftApiKey = ""
   public var showReasoning = true
   public var touchStore = AlienHarnessADETouchStore()
 
@@ -23,10 +29,12 @@ public final class ADEViewModel {
 public struct ADEDesktopView: View {
   @Bindable var client: HarnessRpcClient
   @Bindable var vm: ADEViewModel
+  @Bindable var catalog: ModelCatalogStore
 
-  public init(client: HarnessRpcClient, vm: ADEViewModel) {
+  public init(client: HarnessRpcClient, vm: ADEViewModel, catalog: ModelCatalogStore) {
     self.client = client
     self.vm = vm
+    self.catalog = catalog
   }
 
   public var body: some View {
@@ -55,6 +63,7 @@ public struct ADEDesktopView: View {
       statusBar
     }
     .sheet(isPresented: $vm.showPalette) { commandPaletteSheet }
+    .sheet(isPresented: $vm.showModelsSheet) { modelsSettingsSheet }
     .sheet(item: Binding(
       get: { client.pendingApproval },
       set: { client.pendingApproval = $0 }
@@ -87,6 +96,19 @@ public struct ADEDesktopView: View {
       .pickerStyle(.segmented)
       .frame(width: 280)
       Spacer()
+      Button {
+        let pid = catalog.config.provider
+        catalog.selectedProviderId = pid
+        catalog.selectedModelId = catalog.config.model
+        vm.draftApiBase = catalog.effectiveApiBase(for: pid)
+        vm.draftDialect = catalog.config.apiDialect
+        vm.draftApiKey = ""
+        vm.showModelsSheet = true
+      } label: {
+        Label("\(catalog.currentProvider?.name ?? catalog.config.provider) / \(catalog.config.model)", systemImage: "slider.horizontal.3")
+          .lineLimit(1)
+      }
+      .buttonStyle(.bordered)
       Toggle("AlienTouch View", isOn: $vm.showTouchCanvas)
         .toggleStyle(.switch)
         .controlSize(.small)
@@ -370,6 +392,179 @@ public struct ADEDesktopView: View {
     }
     .padding(16)
     .frame(width: 480, height: 360)
+  }
+
+  private var modelsSettingsSheet: some View {
+    let filteredProviders = catalog.providers.filter {
+      vm.providerSearch.isEmpty
+        || $0.name.localizedCaseInsensitiveContains(vm.providerSearch)
+        || $0.id.localizedCaseInsensitiveContains(vm.providerSearch)
+    }
+    let activeProv = catalog.provider(for: catalog.selectedProviderId) ?? catalog.providers.first
+    let filteredModels = (activeProv?.models ?? []).filter {
+      vm.modelSearch.isEmpty
+        || $0.id.localizedCaseInsensitiveContains(vm.modelSearch)
+        || $0.name.localizedCaseInsensitiveContains(vm.modelSearch)
+    }
+    let envKey = activeProv?.envKey ?? "OPENAI_API_KEY"
+    let envSet = catalog.isEnvKeyConfigured(envKey)
+
+    return VStack(spacing: 0) {
+      HStack {
+        Label("Providers & Models (models.dev)", systemImage: "server.rack")
+          .font(.headline)
+        Spacer()
+        Text(catalog.syncStatus)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Button {
+          Task { await catalog.syncFromModelsDev() }
+        } label: {
+          Label(catalog.isSyncing ? "Syncing..." : "Sync models.dev", systemImage: "arrow.triangle.2.circlepath")
+        }
+        .disabled(catalog.isSyncing)
+        .buttonStyle(.bordered)
+      }
+      .padding(14)
+      Divider()
+
+      HStack(spacing: 0) {
+        VStack(spacing: 8) {
+          TextField("Filter providers...", text: $vm.providerSearch)
+            .textFieldStyle(.roundedBorder)
+            .padding([.horizontal, .top], 10)
+          List(filteredProviders, selection: Binding(
+            get: { catalog.selectedProviderId },
+            set: { newId in
+              guard let pid = newId, let p = catalog.provider(for: pid) else { return }
+              catalog.selectedProviderId = pid
+              catalog.selectedModelId = p.models.first?.id ?? ""
+              vm.draftApiBase = catalog.effectiveApiBase(for: pid)
+              vm.draftDialect = p.dialect
+              vm.draftApiKey = ""
+            }
+          )) { prov in
+            HStack {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(prov.name).font(.callout.bold())
+                Text("\(prov.models.count) models · \(prov.dialect)")
+                  .font(.caption2)
+                  .foregroundStyle(.secondary)
+              }
+              Spacer()
+              if prov.id == catalog.config.provider {
+                Image(systemName: "checkmark.circle.fill")
+                  .foregroundStyle(.green)
+                  .font(.caption)
+              }
+            }
+            .tag(prov.id)
+          }
+        }
+        .frame(width: 220)
+
+        Divider()
+
+        VStack(alignment: .leading, spacing: 12) {
+          if let prov = activeProv {
+            HStack {
+              Text(prov.name).font(.title3.bold())
+              Spacer()
+              Text(envSet ? "\(envKey): configured" : "\(envKey): missing")
+                .font(.caption)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(envSet ? Color.green.opacity(0.18) : Color.orange.opacity(0.18))
+                .clipShape(Capsule())
+            }
+
+            HStack(spacing: 12) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("API Base URL").font(.caption).foregroundStyle(.secondary)
+                TextField(prov.apiBase, text: $vm.draftApiBase)
+                  .textFieldStyle(.roundedBorder)
+              }
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Dialect").font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: $vm.draftDialect) {
+                  Text("openai").tag("openai")
+                  Text("anthropic").tag("anthropic")
+                  Text("google").tag("google")
+                  Text("openai-responses").tag("openai-responses")
+                }
+                .labelsHidden()
+                .frame(width: 150)
+              }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+              Text("API Key Override (\(envKey), session-only; leave blank to use env)").font(.caption).foregroundStyle(.secondary)
+              SecureField("Optional API key override...", text: $vm.draftApiKey)
+                .textFieldStyle(.roundedBorder)
+            }
+
+            TextField("Filter models...", text: $vm.modelSearch)
+              .textFieldStyle(.roundedBorder)
+
+            List(filteredModels) { m in
+              Button {
+                catalog.selectedModelId = m.id
+              } label: {
+                HStack(spacing: 8) {
+                  Image(systemName: catalog.selectedModelId == m.id ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(catalog.selectedModelId == m.id ? Color.accentColor : Color.secondary)
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(m.id).font(.system(.callout, design: .monospaced).bold())
+                    HStack(spacing: 6) {
+                      Text(m.contextBadge).font(.caption2).foregroundStyle(.secondary)
+                      Text(m.priceBadge).font(.caption2).foregroundStyle(.secondary)
+                      if m.reasoning { Text("Reasoning").font(.caption2).padding(.horizontal, 4).background(Color.blue.opacity(0.14)).clipShape(Capsule()) }
+                      if m.toolCall { Text("Tools").font(.caption2).padding(.horizontal, 4).background(Color.purple.opacity(0.14)).clipShape(Capsule()) }
+                      if m.vision { Text("Vision").font(.caption2).padding(.horizontal, 4).background(Color.green.opacity(0.14)).clipShape(Capsule()) }
+                    }
+                  }
+                  Spacer()
+                }
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      }
+
+      Divider()
+      HStack {
+        Text("Default config: ~/.config/alien-harness-desktop/config.json")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Cancel") { vm.showModelsSheet = false }
+        Button("Save & Apply") {
+          let pid = catalog.selectedProviderId
+          let mid = catalog.selectedModelId.isEmpty ? (activeProv?.models.first?.id ?? "deepseek-flash") : catalog.selectedModelId
+          let base = vm.draftApiBase
+          let dialect = vm.draftDialect
+          let keyOv = vm.draftApiKey
+          catalog.applySelection(providerId: pid, modelId: mid, customBase: base, dialect: dialect, apiKeyOverride: keyOv)
+          client.switchModel(
+            provider: catalog.config.provider,
+            model: catalog.config.model,
+            apiBase: catalog.config.apiBase,
+            apiDialect: catalog.config.apiDialect,
+            apiKeyEnv: catalog.config.apiKeyEnv,
+            apiKeyOverride: keyOv.isEmpty ? nil : keyOv
+          )
+          vm.draftApiKey = ""
+          vm.showModelsSheet = false
+        }
+        .buttonStyle(.borderedProminent)
+      }
+      .padding(12)
+    }
+    .frame(width: 780, height: 540)
   }
 
   private func approvalSheet(card: ADEActionCard) -> some View {

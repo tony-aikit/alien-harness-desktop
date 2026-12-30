@@ -1,0 +1,80 @@
+;;; tests/pit_model_registry_test.aln -- Unit, boundary, and PIT tests for model_registry.aln
+
+(import model_registry :as mr)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Check exact boolean capability signature of a model list.
+(def- check-model-caps ((ms (list mr/ModelSpec)) (r-cnt i64) (t-cnt i64) (v-cnt i64)) -> bool
+  (if (null ms)
+    (and (fx= r-cnt 7) (fx= t-cnt 10) (fx= v-cnt 8))
+    (let ((m (car ms)))
+      (check-model-caps
+        (cdr ms)
+        (fx+ r-cnt (if (mr/modelspec-reasoning m) 1 0))
+        (fx+ t-cnt (if (mr/modelspec-tool-call m) 1 0))
+        (fx+ v-cnt (if (mr/modelspec-vision m) 1 0))))))
+
+;; Verify default DeepSeek Flash settings, provider catalog, and model flags.
+(def- test-defaults-and-lookup () -> bool !io
+  (let* ((ps (mr/default-providers))
+         (ms (mr/default-models))
+         (ds (mr/find-provider ps "deepseek"))
+         (miss (mr/find-provider ps "nonexistent"))
+         (ds-ms (mr/models-for-provider ms "deepseek"))
+         (m-flash (car ds-ms))
+         (m-pro (car (cdr ds-ms))))
+    (and (assert-true (equal (mr/default-provider-id) "deepseek") "default-provider-deepseek")
+         (assert-true (equal (mr/default-model-id) "deepseek-flash") "default-model-flash")
+         (assert-true (fx= (len ps) 10) "providers-10")
+         (assert-true (fx= (len ms) 10) "models-10")
+         (assert-true (check-model-caps ms 0 0 0) "model-caps-exact")
+         (assert-true (car ds) "find-deepseek")
+         (assert-true (equal (mr/providerspec-env-key (cdr ds)) "DEEPSEEK_API_KEY") "ds-env-key")
+         (assert-true (not (car miss)) "find-miss")
+         (assert-true (fx= (len ds-ms) 2) "ds-2-models")
+         (assert-true (equal (mr/modelspec-id m-flash) "deepseek-flash") "ds-flash-first")
+         (assert-true (mr/modelspec-vision m-flash) "ds-flash-vision")
+         (assert-true (mr/modelspec-reasoning m-flash) "ds-flash-reasoning")
+         (assert-true (not (mr/modelspec-vision m-pro)) "ds-pro-no-vision")
+         (assert-true (mr/modelspec-reasoning m-pro) "ds-pro-reasoning")
+         (assert-true (mr/modelspec-reasoning (car (mr/models-for-provider ms "anthropic"))) "sonnet-reasoning")
+         (assert-true (not (mr/modelspec-reasoning (car (cdr (mr/models-for-provider ms "openai"))))) "gpt4o-no-reasoning")
+         (assert-true (not (mr/modelspec-reasoning (car (cdr (mr/models-for-provider ms "google"))))) "gemini-lite-no-reasoning")
+         (assert-true (not (mr/modelspec-vision (car (mr/models-for-provider ms "mistral")))) "mistral-no-vision")
+         (assert-true (fx= (len (mr/models-for-provider ms "missing")) 0) "models-miss"))))
+
+;; Verify API base URL validation, custom endpoint resolution, and full config gate.
+(def- test-validation () -> bool !io
+  (let* ((ps (mr/default-providers))
+         (ds (cdr (mr/find-provider ps "deepseek"))))
+    (and (assert-true (mr/valid-api-base? "https://api.deepseek.com") "url-https")
+         (assert-true (mr/valid-api-base? "http://127.0.0.1:11434/v1") "url-loopback-ip")
+         (assert-true (mr/valid-api-base? "http://localhost:8000/v1") "url-localhost")
+         (assert-true (not (mr/valid-api-base? "")) "url-empty")
+         (assert-true (not (mr/valid-api-base? "https://")) "url-https-short")
+         (assert-true (not (mr/valid-api-base? "http://127.0.0.1")) "url-ip-exact-16")
+         (assert-true (not (mr/valid-api-base? "http://localhost")) "url-lh-exact-16")
+         (assert-true (not (mr/valid-api-base? "http://example.com/v1")) "url-http-remote-deny")
+         (assert-true (not (mr/valid-api-base? "https://api.deepseek.com bad")) "url-space-deny")
+         (assert-true (not (mr/valid-api-base? "ftp://api.deepseek.com")) "url-ftp-deny")
+         (assert-true (mr/valid-api-base? "https://a") "url-https-9")
+         (assert-true (not (mr/valid-api-base?
+                             (strbuf-to-str (strbuf-push-byte! (strbuf-push-str! (strbuf-new 16) "https://a.com/") 127))))
+                      "url-del-deny")
+         (assert-true (equal (mr/resolve-provider-endpoint ds "") "https://api.deepseek.com") "ep-default")
+         (assert-true (equal (mr/resolve-provider-endpoint ds "https://proxy.example.com/v1")
+                             "https://proxy.example.com/v1") "ep-custom")
+         (assert-true (equal (mr/resolve-provider-endpoint ds "http://bad.host") "") "ep-invalid")
+         (assert-true (mr/validate-provider-config ps "deepseek" "deepseek-flash" "") "cfg-ok")
+         (assert-true (not (mr/validate-provider-config ps "unknown" "deepseek-flash" "")) "cfg-bad-prov")
+         (assert-true (not (mr/validate-provider-config ps "deepseek" "" "")) "cfg-empty-model")
+         (assert-true (not (mr/validate-provider-config ps "deepseek" "deepseek-flash" "ftp://x")) "cfg-bad-url"))))
+
+;; Run all model_registry tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-defaults-and-lookup) (test-validation))
+    (progn (print "[PASS] pit_model_registry_test") 0)
+    (progn (print "[FAIL] pit_model_registry_test") 1)))

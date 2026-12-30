@@ -50,7 +50,8 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 | `src/plugins/command_palette.aln` | Slash/mention/symbol triggers, mode gating, fuzzy top-K scorer | **90.32%** | 62 | 56 | 0 | 6 | 0 |
 | `src/plugins/goal_driver.aln` | Bounded autonomous `/goal` round, stall, budget & check gates | **92.30%** | 26 | 24 | 0 | 2 | 0 |
 | `src/plugins/plugin_registry.aln` | Slot registry, core lock, permission/agent presets, secret masking | **98.73%** | 79 | 77 | 1 | 1 | 0 |
-| **Weighted Total** | **6 / 6 leaf modules PASS** | **93.38%** | **272** | **253** | **1** | **18** | **0** |
+| `src/plugins/model_registry.aln` | `models.dev`-aligned providers/models, URL validation, `deepseek-flash` default | **93.33%** | 60 | 56 | 0 | 4 | 0 |
+| **Weighted Total** | **7 / 7 leaf modules PASS** | **93.37%** | **332** | **309** | **1** | **22** | **0** |
 
 ## Measured Footprint & Performance (macOS ARM64)
 
@@ -66,15 +67,17 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 
 ## Native macOS ADE Features
 
-- **3-Column Split Workspace**: Left sidebar (`Files`, `Sessions`, `Plugins` with core lock), Center pane (`Streaming Chat`, collapsible `Reasoning`, interactive `Action Cards`, prompt bar, plus live toggle to the **AlienTouch-generated `AlienHarnessADETouchRootView`**), Right inspector (`Diff`, `CodeGraph /graph`, `Goal` progress), Bottom drawer (`Team`, `Tools`, `Terminal`).
-- **Keyboard Shortcuts**: `Cmd+K` Command Palette, `Cmd+B` Toggle Sidebar, `Cmd+J` Toggle Bottom Drawer, `Cmd+Shift+G` Focus CodeGraph.
-- **Safety**: Fail-closed JSONL RPC parser, single-pass secret masking (`sk-`, `ghp_`, `AIza`, `AKIA`, `Bearer `), and high/critical risk approval modal sheet.
+- **Providers & Models (`models.dev` standard)**: Syncs from `https://models.dev/api.json` (`330` upstream providers, curated snapshot of `10` providers / `232` active models in `config/models_registry.json`), with live **"Sync models.dev"** button, dialect & API base overrides, env key status badge, session-only key override, and persistent config at `~/.config/alien-harness-desktop/config.json` (`0600`).
+  - **Default Provider / Model**: **DeepSeek API** (`deepseek` / `deepseek-flash`, `https://api.deepseek.com`, `openai` dialect, `DEEPSEEK_API_KEY`, `1,048,576` ctx, `$0.15/$0.60/M`, cache read `$0.003/M`).
+  - **3-Column Split Workspace**: Left sidebar (`Files`, `Sessions`, `Plugins` with core lock), Center pane (`Streaming Chat`, collapsible `Reasoning`, interactive `Action Cards`, prompt bar, plus live toggle to the **AlienTouch-generated `AlienHarnessADETouchRootView`**), Right inspector (`Diff`, `CodeGraph /graph`, `Goal` progress), Bottom drawer (`Team`, `Tools`, `Terminal`).
+  - **Keyboard Shortcuts**: `Cmd+K` Command Palette, `Cmd+B` Toggle Sidebar, `Cmd+J` Toggle Bottom Drawer, `Cmd+Shift+G` Focus CodeGraph.
+  - **Safety**: Fail-closed JSONL RPC parser, single-pass secret masking (`sk-`, `ghp_`, `AIza`, `AKIA`, `Bearer `), and high/critical risk approval modal sheet.
 
 ## Quickstart
 
 ```sh
-# 1. Regenerate AGUL Desktop Surface IR (requires @aikitstudio/agul-desktop dist)
-make agul-emit
+# 1. Regenerate AGUL Desktop Surface IR and sync models.dev registry
+make agul-emit sync-models
 
 # 2. Format, typecheck (--caps none), run -O2 & GC-64K tests, and mutation tests
 make fmt-check check test pit

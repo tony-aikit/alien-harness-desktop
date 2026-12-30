@@ -8,6 +8,7 @@
 (import command_palette :as cp)
 (import goal_driver :as gd)
 (import plugin_registry :as pr)
+(import model_registry :as mr)
 (import agul_desktop.alien_harness_desktop :as ir)
 (import json :as js)
 (import sh :as sh)
@@ -93,14 +94,22 @@
                        (dir/make-keybind 'modal "Escape" "modal.dismiss")))
          (chords-ok (equal (dir/detect-chord-conflict chords) ""))
          (plugins (pr/default-ade-plugins))
-         (core-lock-ok (not (car (pr/toggle-plugin plugins "chat" nil)))))
-    (if (and panes-ok kb-ok layout-ok chords-ok core-lock-ok)
+         (core-lock-ok (not (car (pr/toggle-plugin plugins "chat" nil))))
+         (providers (mr/default-providers))
+         (def-prov (mr/default-provider-id))
+         (def-model (mr/default-model-id))
+         (model-ok (and (equal def-prov "deepseek")
+                        (equal def-model "deepseek-flash")
+                        (mr/validate-provider-config providers def-prov def-model ""))))
+    (if (and panes-ok kb-ok layout-ok chords-ok core-lock-ok model-ok)
       (progn
         (print (cat "[PASS] check-spec: title=\"" (ir/app-title)
                     "\" target=" (ir/app-target)
                     " panes=" (str pc)
                     " keybinds=" (str kc)
-                    " plugins=" (str (len plugins))))
+                    " plugins=" (str (len plugins))
+                    " providers=" (str (len providers))
+                    " default=" def-prov "/" def-model))
         0)
       (progn
         (print-err "[FAIL] check-spec failed")
@@ -115,6 +124,7 @@
          (g0 (gd/init-goal "smoke" 5 2 10000 3))
          (g1 (gd/goal-advance-round g0 t 250 3))
          (masked (pr/mask-secrets "token=sk-1234567890 Bearer abcdefghij"))
+         (mr-ok (mr/validate-provider-config (mr/default-providers) "deepseek" "deepseek-flash" ""))
          (ev-ok (and (eq (dir/classify-rpc-event "message_update") 'chat-stream)
                      (eq (dir/classify-rpc-event "approval_request") 'approval-modal)
                      (eq (dir/classify-rpc-event "tool_execution_start") 'tool-activity)
@@ -125,12 +135,16 @@
          (fx= (len cmds) 1)
          (eq (car g1) 'complete)
          (equal masked "token=[REDACTED] Bearer [REDACTED]")
+         mr-ok
          ev-ok)))
 
-;; Validate newline-delimited JSON RPC response output contains get_state and get_commands.
-(def- validate-rpc-output ((raw str)) -> bool
+;; Validate newline-delimited JSON RPC response output contains get_state and get_commands
+;; and confirms the requested provider/model in strict JSON output.
+(def- validate-rpc-output ((raw str) (provider str) (model str)) -> bool
   (let ((lines (split-lines raw)))
-    (and (check-rpc-lines lines nil nil) t)))
+    (and (check-rpc-lines lines nil nil)
+         (fx>= (string-find raw (cat "\"provider\":\"" provider "\"") 0) 0)
+         (fx>= (string-find raw (cat "\"id\":\"" model "\"") 0) 0))))
 
 ;; Scan RPC output lines tracking state and commands responses via strict JSON parse.
 (def- check-rpc-lines ((lines (list str)) (got-state bool) (got-cmds bool)) -> bool
@@ -154,21 +168,26 @@
                      (check-rpc-lines (cdr lines) got-state t))
                     (t (check-rpc-lines (cdr lines) got-state got-cmds))))))))))))
 
-;; Spawn alien-harness --mode rpc and verify live JSONL handshake plus leaf plugins.
+;; Spawn alien-harness --mode rpc with deepseek/deepseek-flash and verify live JSONL handshake plus leaf plugins.
 (def- cmd-rpc-smoke ((args (list str))) -> i64 (!io !exec)
   (let* ((harness (opt-val args "--harness" "alien-harness"))
          (workspace (opt-val args "--workspace" "."))
+         (provider (opt-val args "--provider" (mr/default-provider-id)))
+         (model (opt-val args "--model" (mr/default-model-id)))
          (req "{\"id\":\"1\",\"type\":\"get_state\"}\n{\"id\":\"2\",\"type\":\"get_commands\"}\n")
-         (res (sh/exec-cmd (list harness "--mode" "rpc" "--no-session" "--workspace" workspace) req))
+         (res (sh/exec-cmd (list harness "--mode" "rpc" "--no-session"
+                                 "--provider" provider "--model" model
+                                 "--workspace" workspace) req))
          (rc (at res 0))
          (out (at res 1))
-         (rpc-ok (and (fx= rc 0) (validate-rpc-output out)))
+         (rpc-ok (and (fx= rc 0) (validate-rpc-output out provider model)))
          (leaf-ok (verify-leaf-plugins)))
     (if (and rpc-ok leaf-ok)
       (progn
         (print (cat "[PASS] rpc-smoke: harness=" harness
+                    " model=" provider "/" model
                     " bytes=" (str (len out))
-                    " leaf_plugins=6/6"))
+                    " leaf_plugins=7/7"))
         0)
       (progn
         (print-err (cat "[FAIL] rpc-smoke: rc=" (str rc)

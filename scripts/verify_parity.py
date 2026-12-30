@@ -37,6 +37,7 @@ PLUGINS = [
     "command_palette",
     "goal_driver",
     "plugin_registry",
+    "model_registry",
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -206,7 +207,7 @@ def check_pit_summary() -> None:
         print(f"[INFO] pit summary markers not yet recorded for: {', '.join(missing)}")
         print("[INFO] run `make pit` to verify >= 9000 bps on all 6 pure leaf plugins")
     else:
-        print("[PASS] all 6 pure leaf plugins passed alien-pit >= 9000 bps")
+        print(f"[PASS] all {len(PLUGINS)} pure leaf plugins passed alien-pit >= 9000 bps")
 
 
 def main() -> None:

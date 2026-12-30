@@ -166,8 +166,11 @@ public final class HarnessRpcClient {
   public var connected: Bool = false
   public var busy: Bool = false
   public var sessionId: String = "disconnected"
-  public var modelId: String = "local"
-  public var provider: String = "alien-harness"
+  public var modelId: String = "deepseek-flash"
+  public var provider: String = "deepseek"
+  public var apiBase: String = "https://api.deepseek.com"
+  public var apiDialect: String = "openai"
+  public var apiKeyEnv: String = "DEEPSEEK_API_KEY"
   public var thinkingLevel: String = "high"
   public var activeMode: String = "plan"
   public var permissionPreset: String = "plan"
@@ -223,6 +226,8 @@ public final class HarnessRpcClient {
   private var stdinHandle: FileHandle?
   private var stdoutBuffer: String = ""
   private var reqCounter: Int = 0
+  private var lastHarnessPath: String?
+  private var lastApiKeyOverride: String?
   public private(set) var workspacePath: String
 
   public init(workspacePath: String = FileManager.default.currentDirectoryPath) {
@@ -236,15 +241,57 @@ public final class HarnessRpcClient {
     self.workspaceFiles = items.filter { !$0.hasPrefix(".") }.sorted()
   }
 
-  public func connect(harnessPath: String) {
+  public func connect(
+    harnessPath: String,
+    provider: String? = nil,
+    model: String? = nil,
+    apiBase: String? = nil,
+    apiDialect: String? = nil,
+    apiKeyEnv: String? = nil,
+    apiKeyOverride: String? = nil
+  ) {
     disconnect()
     guard FileManager.default.isExecutableFile(atPath: harnessPath) else {
       lastError = "Harness binary not executable at \(harnessPath)"
       return
     }
+    let effProvider = provider ?? self.provider
+    let effModel = model ?? self.modelId
+    let effBase = apiBase ?? self.apiBase
+    let effDialect = apiDialect ?? self.apiDialect
+    let effEnv = apiKeyEnv ?? self.apiKeyEnv
+
+    self.provider = effProvider
+    self.modelId = effModel
+    self.apiBase = effBase
+    self.apiDialect = effDialect
+    self.apiKeyEnv = effEnv
+    self.lastHarnessPath = harnessPath
+    self.lastApiKeyOverride = apiKeyOverride
+
+    var args = [
+      "--mode", "rpc",
+      "--no-session",
+      "--provider", effProvider,
+      "--model", effModel,
+      "--api-dialect", effDialect,
+      "--workspace", workspacePath,
+    ]
+    if !effBase.isEmpty {
+      args.append(contentsOf: ["--api-base", effBase])
+    }
+    if !effEnv.isEmpty {
+      args.append(contentsOf: ["--api-key-env", effEnv])
+    }
+
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: harnessPath)
-    proc.arguments = ["--mode", "rpc", "--no-session", "--workspace", workspacePath]
+    proc.arguments = args
+    if let ov = apiKeyOverride, !ov.isEmpty, !effEnv.isEmpty {
+      var env = ProcessInfo.processInfo.environment
+      env[effEnv] = ov
+      proc.environment = env
+    }
     let inPipe = Pipe()
     let outPipe = Pipe()
     let errPipe = Pipe()
@@ -268,12 +315,49 @@ public final class HarnessRpcClient {
       self.stdinHandle = inPipe.fileHandleForWriting
       self.connected = true
       self.lastError = ""
-      self.terminalLines.append("[rpc] connected pid=\(proc.processIdentifier)")
+      self.terminalLines.append("[rpc] connected pid=\(proc.processIdentifier) model=\(effProvider)/\(effModel)")
       self.sendCommand(type: "get_state")
       self.sendCommand(type: "get_commands")
     } catch {
       self.lastError = "Failed to launch harness: \(error.localizedDescription)"
       self.connected = false
+    }
+  }
+
+  public func switchModel(
+    provider: String,
+    model: String,
+    apiBase: String,
+    apiDialect: String,
+    apiKeyEnv: String,
+    apiKeyOverride: String?
+  ) {
+    let needsReconnect =
+      apiBase != self.apiBase
+      || apiDialect != self.apiDialect
+      || apiKeyEnv != self.apiKeyEnv
+      || (apiKeyOverride?.isEmpty == false && apiKeyOverride != self.lastApiKeyOverride)
+
+    if needsReconnect, let h = lastHarnessPath {
+      connect(
+        harnessPath: h,
+        provider: provider,
+        model: model,
+        apiBase: apiBase,
+        apiDialect: apiDialect,
+        apiKeyEnv: apiKeyEnv,
+        apiKeyOverride: apiKeyOverride
+      )
+      return
+    }
+
+    self.provider = provider
+    self.modelId = model
+    self.apiBase = apiBase
+    self.apiDialect = apiDialect
+    self.apiKeyEnv = apiKeyEnv
+    if connected {
+      sendCommand(type: "set_model", extra: ["provider": provider, "modelId": model])
     }
   }
 
