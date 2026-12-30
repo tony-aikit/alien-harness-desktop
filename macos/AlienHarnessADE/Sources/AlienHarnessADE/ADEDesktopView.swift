@@ -153,12 +153,18 @@ public struct ADEDesktopView: View {
       .buttonStyle(.borderless)
       .help("Toggle Sessions Sidebar (Cmd+B)")
 
-      Label(URL(fileURLWithPath: client.workspacePath).lastPathComponent, systemImage: "folder")
-        .font(.caption.bold())
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Color.secondary.opacity(0.12))
-        .clipShape(Capsule())
+      Button {
+        chooseWorkspaceFolder()
+      } label: {
+        Label(URL(fileURLWithPath: client.workspacePath).lastPathComponent, systemImage: "folder")
+          .font(.caption.bold())
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.secondary.opacity(0.12))
+          .clipShape(Capsule())
+      }
+      .buttonStyle(.plain)
+      .help("Switch workspace folder (\(client.workspacePath))")
 
       Button {
         startNewChat()
@@ -261,6 +267,18 @@ public struct ADEDesktopView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .background(.bar)
+  }
+
+  private func chooseWorkspaceFolder() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.directoryURL = URL(fileURLWithPath: client.workspacePath)
+    panel.prompt = "Open Workspace"
+    if panel.runModal() == .OK, let url = panel.url {
+      _ = client.switchWorkspace(url.path, apiKeyOverride: catalog.resolveApiKey(for: catalog.config.provider))
+    }
   }
 
   private func openModelsSheet() {
@@ -496,14 +514,27 @@ public struct ADEDesktopView: View {
     .contentShape(Rectangle())
     .onTapGesture {
       sessionStore.selectedSessionId = sess.uniqueKey
-      if !client.messages.contains(where: { $0.content.contains("[\(sess.source.shortBadge)] \(sess.title)") }) {
-        client.messages.append(
+      let loaded = sessionStore.loadMessages(for: sess, maxMessages: 80)
+      var nextMessages: [ADEChatMessage] = [
+        ADEChatMessage(
+          role: "system",
+          content: "[\(sess.source.shortBadge)] \(sess.title) · workspace: \(sess.workspace) · \(loaded.count) messages loaded · last active: \(sess.relativeLastActive())"
+        )
+      ]
+      if loaded.isEmpty {
+        let fname = URL(fileURLWithPath: sess.originPath).lastPathComponent
+        nextMessages.append(
           ADEChatMessage(
             role: "system",
-            content: "Imported [\(sess.source.shortBadge)] \(sess.title) · workspace: \(sess.workspace) · last active: \(sess.relativeLastActive()) · \(sess.messageCount) msgs."
+            content: "No textual chat turns found in \(fname)."
           )
         )
+      } else {
+        for m in loaded {
+          nextMessages.append(ADEChatMessage(role: m.role, content: m.content, reasoning: m.reasoning))
+        }
       }
+      client.messages = nextMessages
     }
   }
 

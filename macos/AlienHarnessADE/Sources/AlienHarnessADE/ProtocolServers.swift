@@ -32,9 +32,34 @@ public struct ADEProtocolRuntimeConfig: Sendable {
   }
 }
 
+public struct ADELiveControlBridge: Sendable {
+  public let switchWorkspace: @Sendable (String, String?) -> (ok: Bool, workspace: String, mode: String, liveLlm: Bool, message: String)
+  public let sendLiveChat: @Sendable (String, Bool, Double) -> (ok: Bool, reply: String, busy: Bool, liveLlm: Bool, costUsd: Double, cacheHitPct: Int)
+  public let getLiveChat: @Sendable (Int) -> String
+  public let openSessionInUi: @Sendable (ImportedSession, [ImportedChatMessage]) -> Bool
+
+  public init(
+    switchWorkspace: @escaping @Sendable (String, String?) -> (ok: Bool, workspace: String, mode: String, liveLlm: Bool, message: String),
+    sendLiveChat: @escaping @Sendable (String, Bool, Double) -> (ok: Bool, reply: String, busy: Bool, liveLlm: Bool, costUsd: Double, cacheHitPct: Int),
+    getLiveChat: @escaping @Sendable (Int) -> String,
+    openSessionInUi: @escaping @Sendable (ImportedSession, [ImportedChatMessage]) -> Bool
+  ) {
+    self.switchWorkspace = switchWorkspace
+    self.sendLiveChat = sendLiveChat
+    self.getLiveChat = getLiveChat
+    self.openSessionInUi = openSessionInUi
+  }
+}
+
 public final class DualProtocolRouter: @unchecked Sendable {
   public let harnessPath: String
-  public let workspacePath: String
+  private var _workspacePath: String
+  public var workspacePath: String {
+    lock.lock()
+    let v = _workspacePath
+    lock.unlock()
+    return v
+  }
   private let lock = NSLock()
   private var acpSessions: [String: (cwd: String, mode: String, model: String, cancelled: Bool)] = [:]
   private let catalogProviders: [CatalogProvider]
@@ -42,6 +67,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
   private let defaultModel: String
   private let runtimeConfigProvider: @Sendable () -> ADEProtocolRuntimeConfig
   private let sessionSnapshotProvider: @Sendable () -> [ImportedSession]
+  private let liveBridge: ADELiveControlBridge?
   public let agulKernel: AgulDesktopKernel
 
   public init(
@@ -52,14 +78,16 @@ public final class DualProtocolRouter: @unchecked Sendable {
     defaultModel: String = "deepseek-flash",
     agulKernel: AgulDesktopKernel? = nil,
     runtimeConfigProvider: (@Sendable () -> ADEProtocolRuntimeConfig)? = nil,
-    sessionSnapshotProvider: @escaping @Sendable () -> [ImportedSession] = { [] }
+    sessionSnapshotProvider: @escaping @Sendable () -> [ImportedSession] = { [] },
+    liveBridge: ADELiveControlBridge? = nil
   ) {
     self.harnessPath = harnessPath
-    self.workspacePath = workspacePath
+    self._workspacePath = workspacePath
     self.catalogProviders = catalogProviders
     self.defaultProvider = defaultProvider
     self.defaultModel = defaultModel
     self.agulKernel = agulKernel ?? AgulDesktopKernel(workspacePath: workspacePath)
+    self.liveBridge = liveBridge
     self.runtimeConfigProvider = runtimeConfigProvider ?? {
       let envVar = defaultProvider == "deepseek" ? "DEEPSEEK_API_KEY" : "\(defaultProvider.uppercased())_API_KEY"
       return ADEProtocolRuntimeConfig(
@@ -392,6 +420,114 @@ public final class DualProtocolRouter: @unchecked Sendable {
     case "ade_mask_secrets":
       let text = (args["text"] as? String) ?? ""
       return (agulKernel.maskSecrets(text), false)
+    case "ade_read_session":
+      let targetId = ((args["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let limit = max(1, min(200, (args["limit"] as? Int) ?? 40))
+      let openInUi = (args["openInUi"] as? Bool) ?? false
+      guard !targetId.isEmpty else {
+        return (jsonString(["ok": false, "error": "Missing required argument: id"]), true)
+      }
+      let all = sessionSnapshotProvider()
+      guard let sess = all.first(where: { $0.id == targetId || $0.uniqueKey == targetId || $0.id.hasPrefix(targetId) }) else {
+        return (jsonString(["ok": false, "error": "Session not found: \(targetId)"]), true)
+      }
+      let loaded = SessionScanner.loadMessages(for: sess, maxMessages: limit)
+      var opened = false
+      if openInUi, let bridge = liveBridge {
+        opened = bridge.openSessionInUi(sess, loaded)
+      }
+      let msgRows = loaded.map { m -> [String: Any] in
+        var row: [String: Any] = ["role": m.role, "content": m.content]
+        if !m.reasoning.isEmpty { row["reasoning"] = m.reasoning }
+        if let ts = m.timestamp { row["timestamp"] = ISO8601DateFormatter().string(from: ts) }
+        return row
+      }
+      return (jsonString([
+        "ok": true,
+        "openedInUi": opened,
+        "session": [
+          "id": sess.id,
+          "uniqueKey": sess.uniqueKey,
+          "source": sess.source.rawValue,
+          "title": sess.title,
+          "workspace": sess.workspace,
+          "model": sess.model,
+          "originPath": sess.originPath,
+          "lastActive": ISO8601DateFormatter().string(from: sess.lastActive),
+        ],
+        "messageCount": msgRows.count,
+        "messages": msgRows,
+      ]), false)
+    case "ade_switch_workspace":
+      let newPath = ((args["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let modeArg = (args["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      guard !newPath.isEmpty else {
+        return (jsonString(["ok": false, "error": "Missing required argument: path"]), true)
+      }
+      var isDir: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: newPath, isDirectory: &isDir), isDir.boolValue else {
+        return (jsonString(["ok": false, "error": "Directory does not exist: \(newPath)"]), true)
+      }
+      let resolved = URL(fileURLWithPath: newPath).standardizedFileURL.path
+      if let bridge = liveBridge {
+        let r = bridge.switchWorkspace(resolved, (modeArg?.isEmpty == false) ? modeArg : nil)
+        if r.ok {
+          lock.lock()
+          self._workspacePath = r.workspace
+          lock.unlock()
+        }
+        return (jsonString([
+          "ok": r.ok,
+          "workspace": r.workspace,
+          "mode": r.mode,
+          "liveLlmEnabled": r.liveLlm,
+          "message": r.message,
+        ]), !r.ok)
+      } else {
+        lock.lock()
+        self._workspacePath = resolved
+        lock.unlock()
+        return (jsonString([
+          "ok": true,
+          "workspace": resolved,
+          "mode": modeArg ?? "plan",
+          "message": "Headless router workspace updated",
+        ]), false)
+      }
+    case "ade_send_chat":
+      let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let waitForReply = (args["waitForReply"] as? Bool) ?? true
+      let timeoutSec = max(1.0, min(120.0, (args["timeoutSeconds"] as? Double) ?? 30.0))
+      guard !prompt.isEmpty else {
+        return (jsonString(["ok": false, "error": "Missing required argument: prompt"]), true)
+      }
+      if let bridge = liveBridge {
+        let r = bridge.sendLiveChat(prompt, waitForReply, timeoutSec)
+        return (jsonString([
+          "ok": r.ok,
+          "reply": r.reply,
+          "busy": r.busy,
+          "liveLlmEnabled": r.liveLlm,
+          "totalCostUsd": r.costUsd,
+          "cacheHitPct": r.cacheHitPct,
+          "workspace": workspacePath,
+        ]), !r.ok)
+      }
+      return (runHarnessQuickPrompt(prompt: prompt), false)
+    case "ade_get_chat":
+      let limit = max(1, min(100, (args["limit"] as? Int) ?? 20))
+      if let bridge = liveBridge {
+        return (bridge.getLiveChat(limit), false)
+      }
+      let cfg = runtimeConfigProvider()
+      return (jsonString([
+        "workspace": workspacePath,
+        "provider": cfg.provider,
+        "model": cfg.model,
+        "liveLlmEnabled": !cfg.apiKey.isEmpty,
+        "busy": false,
+        "messages": [] as [Any],
+      ]), false)
     default:
       return ("Unknown tool: \(name)", true)
     }
@@ -579,6 +715,54 @@ public final class DualProtocolRouter: @unchecked Sendable {
         "type": "object",
         "properties": ["text": ["type": "string"]],
         "required": ["text"],
+      ],
+    ],
+    [
+      "name": "ade_read_session",
+      "description": "Read real chat transcript messages (user/assistant/reasoning, secret-masked) from an imported ADE/IDE session by id or uniqueKey; optionally opens it in the GUI chat pane.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "id": ["type": "string"],
+          "limit": ["type": "integer"],
+          "openInUi": ["type": "boolean"],
+        ],
+        "required": ["id"],
+      ],
+    ],
+    [
+      "name": "ade_switch_workspace",
+      "description": "Switch the active workspace directory (and optional mode: plan/act/architect/review) in the live Alien Harness ADE window and reconnect alien-harness.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "path": ["type": "string"],
+          "mode": ["type": "string"],
+        ],
+        "required": ["path"],
+      ],
+    ],
+    [
+      "name": "ade_send_chat",
+      "description": "Send a prompt or /goal command directly into the live running Alien Harness ADE chat thread and optionally wait for the streamed reply.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "prompt": ["type": "string"],
+          "waitForReply": ["type": "boolean"],
+          "timeoutSeconds": ["type": "number"],
+        ],
+        "required": ["prompt"],
+      ],
+    ],
+    [
+      "name": "ade_get_chat",
+      "description": "Inspect live Alien Harness ADE state (workspace, mode, model, liveLlmEnabled, busy, cost, cacheHitPct) and recent chat messages.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "limit": ["type": "integer"],
+        ],
       ],
     ],
     ]

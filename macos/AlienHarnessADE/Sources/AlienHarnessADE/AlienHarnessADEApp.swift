@@ -155,6 +155,132 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+private func runOnMainSync<T: Sendable>(_ block: @MainActor () -> T) -> T {
+  if Thread.isMainThread {
+    return MainActor.assumeIsolated(block)
+  }
+  return DispatchQueue.main.sync {
+    MainActor.assumeIsolated(block)
+  }
+}
+
+private final class LiveControlStateBox: @unchecked Sendable {
+  let client: HarnessRpcClient
+  let catalog: ModelCatalogStore
+  let sessionStore: SessionStore
+
+  init(client: HarnessRpcClient, catalog: ModelCatalogStore, sessionStore: SessionStore) {
+    self.client = client
+    self.catalog = catalog
+    self.sessionStore = sessionStore
+  }
+
+  func makeBridge() -> ADELiveControlBridge {
+    let client = self.client
+    let catalog = self.catalog
+    let sessionStore = self.sessionStore
+    return ADELiveControlBridge(
+      switchWorkspace: { newPath, mode in
+        runOnMainSync {
+          let key = catalog.resolveApiKey(for: catalog.config.provider)
+          let ok = client.switchWorkspace(newPath, mode: mode, apiKeyOverride: key.isEmpty ? nil : key)
+          return (
+            ok: ok,
+            workspace: client.workspacePath,
+            mode: client.activeMode,
+            liveLlm: client.liveLlmEnabled,
+            message: ok ? "Switched workspace to \(client.workspacePath)" : client.lastError
+          )
+        }
+      },
+      sendLiveChat: { prompt, waitForReply, timeoutSec in
+        let startState = runOnMainSync { () -> (Int, Bool) in
+          let count = client.messages.count
+          client.sendPrompt(prompt)
+          return (count, client.liveLlmEnabled)
+        }
+        let startCount = startState.0
+        if !waitForReply {
+          let snap = runOnMainSync { (client.busy, client.liveLlmEnabled, client.totalCostUsd, client.cacheHitPct) }
+          return (ok: true, reply: "Dispatched to live chat", busy: snap.0, liveLlm: snap.1, costUsd: snap.2, cacheHitPct: snap.3)
+        }
+        let deadline = Date().addingTimeInterval(timeoutSec)
+        var sawBusy = false
+        while Date() < deadline {
+          let st = runOnMainSync { () -> (Int, Bool, String, String, Bool, Double, Int) in
+            let last = client.messages.last
+            return (
+              client.messages.count,
+              client.busy,
+              last?.role ?? "",
+              last?.content ?? "",
+              client.liveLlmEnabled,
+              client.totalCostUsd,
+              client.cacheHitPct
+            )
+          }
+          if st.1 { sawBusy = true }
+          let gotAssistant = (st.0 > startCount + 1) && (st.2 == "assistant") && !st.3.isEmpty
+          // Also return immediately for synchronous local guard replies when liveLlm is off
+          if gotAssistant && !st.1 && (sawBusy || !startState.1 || st.3.contains("Live LLM is paused") || st.3.contains("Usage:")) {
+            // Brief settle for final trailing chunk
+            Thread.sleep(forTimeInterval: 0.12)
+            let final = runOnMainSync { (client.messages.last?.content ?? st.3, client.busy, client.liveLlmEnabled, client.totalCostUsd, client.cacheHitPct) }
+            return (ok: true, reply: ADESecretMasker.mask(final.0), busy: final.1, liveLlm: final.2, costUsd: final.3, cacheHitPct: final.4)
+          }
+          Thread.sleep(forTimeInterval: 0.15)
+        }
+        let end = runOnMainSync { (client.messages.last?.content ?? "", client.busy, client.liveLlmEnabled, client.totalCostUsd, client.cacheHitPct) }
+        return (ok: !end.0.isEmpty, reply: ADESecretMasker.mask(end.0), busy: end.1, liveLlm: end.2, costUsd: end.3, cacheHitPct: end.4)
+      },
+      getLiveChat: { limit in
+        runOnMainSync {
+          let slice = Array(client.messages.suffix(limit))
+          let rows: [[String: Any]] = slice.map { m in
+            var row: [String: Any] = ["role": m.role, "content": ADESecretMasker.mask(m.content)]
+            if !m.reasoning.isEmpty { row["reasoning"] = ADESecretMasker.mask(m.reasoning) }
+            return row
+          }
+          let payload: [String: Any] = [
+            "workspace": client.workspacePath,
+            "mode": client.activeMode,
+            "provider": client.provider,
+            "model": client.modelId,
+            "liveLlmEnabled": client.liveLlmEnabled,
+            "busy": client.busy,
+            "totalCostUsd": client.totalCostUsd,
+            "cacheHitPct": client.cacheHitPct,
+            "sessionCount": sessionStore.sessions.count,
+            "messageCount": client.messages.count,
+            "messages": rows,
+          ]
+          guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
+                let s = String(data: data, encoding: .utf8) else {
+            return "{}"
+          }
+          return s
+        }
+      },
+      openSessionInUi: { sess, msgs in
+        runOnMainSync {
+          sessionStore.selectedSessionId = sess.uniqueKey
+          var next: [ADEChatMessage] = [
+            ADEChatMessage(
+              role: "system",
+              content: "[\(sess.source.shortBadge)] \(sess.title) · workspace: \(sess.workspace) · \(msgs.count) messages loaded · last active: \(sess.relativeLastActive())"
+            )
+          ]
+          for m in msgs {
+            next.append(ADEChatMessage(role: m.role, content: m.content, reasoning: m.reasoning))
+          }
+          client.messages = next
+          return true
+        }
+      }
+    )
+  }
+}
+
 private final class RuntimeConfigBox: @unchecked Sendable {
   private let lock = NSLock()
   private var cfg: ADEProtocolRuntimeConfig
@@ -446,6 +572,7 @@ enum AlienHarnessADEntry {
           apiKey: c.resolveApiKey(for: c.config.provider)
         ))
       }
+      let liveBox = LiveControlStateBox(client: client, catalog: catalog, sessionStore: sessionStore)
       let router = DualProtocolRouter(
         harnessPath: harness ?? defaultHarness,
         workspacePath: workspace,
@@ -455,8 +582,9 @@ enum AlienHarnessADEntry {
         agulKernel: kernel,
         runtimeConfigProvider: { cfgBox.get() },
         sessionSnapshotProvider: {
-          MainActor.assumeIsolated { sessionStore.sessions }
-        }
+          runOnMainSync { sessionStore.sessions }
+        },
+        liveBridge: liveBox.makeBridge()
       )
       let protocols = ProtocolServerManager(router: router)
       let delegate = ADEAppDelegate(
@@ -493,6 +621,27 @@ enum AlienHarnessADEntry {
     defer { mockSse.stop() }
     let mockBase = "http://127.0.0.1:\(mockSse.port)/v1"
 
+    // Fixture session for ade_read_session MCP test
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ade-proto-sess-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    let fxFile = tmpDir.appendingPathComponent("fx-chat.jsonl")
+    let fxJsonl = "{\"role\":\"user\",\"content\":\"Hello sk-1234567890\"}\n{\"role\":\"assistant\",\"content\":\"World reply\",\"reasoning\":\"Thinking step\"}\n"
+    try? fxJsonl.write(to: fxFile, atomically: true, encoding: .utf8)
+    let fxSess = ImportedSession(
+      id: "fx-chat-1",
+      title: "Fixture Chat",
+      source: .alienHarness,
+      workspace: "demo",
+      model: "deepseek-flash",
+      status: "active",
+      pinned: false,
+      lastActive: Date(),
+      messageCount: 2,
+      originPath: fxFile.path,
+      preview: "Hello"
+    )
+
     let liveRouter = DualProtocolRouter(
       harnessPath: harnessPath,
       workspacePath: workspace,
@@ -508,7 +657,8 @@ enum AlienHarnessADEntry {
           apiKeyEnv: "ADE_SMOKE_TEST_KEY",
           apiKey: "sk-smoke-test-1234567890"
         )
-      }
+      },
+      sessionSnapshotProvider: { [fxSess] }
     )
 
     // 1. Router ACP v1 lifecycle (including live --live-llm streaming!)
@@ -533,9 +683,18 @@ enum AlienHarnessADEntry {
     let mcpCallPrompt = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"alien_harness_prompt\",\"arguments\":{\"prompt\":\"evaluate cache hit\"}}}")
     let mcpResList = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/list\"}")
     let mcpResRead = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"ade://config/default\"}}")
+    let mcpCallRead = liveRouter.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_read_session\",\"arguments\":{\"id\":\"fx-chat-1\",\"limit\":10}}}")
+    let mcpReadText = mcpCallRead.responses.first ?? ""
+    let mcpReadSessionOk = mcpReadText.contains("World reply") && mcpReadText.contains("[REDACTED]") && !mcpReadText.contains("sk-1234567890")
+    let mcpToolsText = mcpTools.responses.first ?? ""
     let mcpRouterOk = (mcpInit.responses.first?.contains("\"2025-03-26\"") == true)
       && (mcpPing.responses.first?.contains("\"result\":{}") == true)
-      && (mcpTools.responses.first?.contains("ade_query_sessions") == true)
+      && (mcpToolsText.contains("ade_query_sessions") == true)
+      && (mcpToolsText.contains("ade_read_session") == true)
+      && (mcpToolsText.contains("ade_switch_workspace") == true)
+      && (mcpToolsText.contains("ade_send_chat") == true)
+      && (mcpToolsText.contains("ade_get_chat") == true)
+      && mcpReadSessionOk
       && (mcpCallMask.responses.first?.contains("[REDACTED]") == true)
       && (mcpCallProv.responses.first?.contains("deepseek-flash") == true)
       && (mcpCallPrompt.responses.first?.contains("Goal audit complete: 10 turns evaluated, cache hit 80%.") == true)
@@ -644,12 +803,13 @@ enum AlienHarnessADEntry {
       } catch {}
     }
 
-    let ok = mockStarted && liveRouter.agulKernel.isPureAlienActive && acpRouterOk && mcpRouterOk && missingKeyAcpOk && offlineCostOk && tcpOk && httpOk && harnessAcpOk
+    let ok = mockStarted && liveRouter.agulKernel.isPureAlienActive && acpRouterOk && mcpRouterOk && mcpReadSessionOk && missingKeyAcpOk && offlineCostOk && tcpOk && httpOk && harnessAcpOk
     let summary: [String: Any] = [
       "ok": ok,
       "agulPureAlienKernel": liveRouter.agulKernel.isPureAlienActive,
       "acpRouterOk": acpRouterOk,
       "mcpRouterOk": mcpRouterOk,
+      "mcpReadSessionOk": mcpReadSessionOk,
       "liveLlmAcpMcpOk": (acpLiveReply.contains("Goal audit complete") && (mcpCallPrompt.responses.first?.contains("Goal audit complete") == true)),
       "missingKeyAcpOk": missingKeyAcpOk,
       "offlineCostOk": offlineCostOk,
@@ -685,7 +845,14 @@ enum AlienHarnessADEntry {
         let status = (idx < 3) ? "active" : (idx < 7 ? "idle" : "archived")
         let pinned = (idx == 2 || idx == 5)
         let secretNote = (idx == 0) ? " key=sk-test1234567890" : ""
-        let jsonLine = "{\"title\":\"\(src.displayName) task \(idx)\(secretNote)\",\"workspace\":\"\(ws)\",\"model\":\"deepseek-flash\",\"status\":\"\(status)\",\"pinned\":\(pinned),\"timestamp\":\"\(ts)\"}\n"
+        let jsonLine: String
+        if src == .claudeCode {
+          jsonLine = "{\"type\":\"user\",\"cwd\":\"/tmp/\(ws)\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\(src.displayName) task \(idx)\(secretNote)\"}]},\"timestamp\":\"\(ts)\"}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"plan\"},{\"type\":\"text\",\"text\":\"done reply\"}]},\"timestamp\":\"\(ts)\"}\n"
+        } else if src == .antigravity {
+          jsonLine = "{\"step_index\":1,\"source\":\"USER\",\"type\":\"USER_INPUT\",\"created_at\":\"\(ts)\",\"content\":\"<USER_REQUEST>\\n\(src.displayName) task \(idx)\(secretNote)\\n</USER_REQUEST>\"}\n{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(ts)\",\"model\":\"gemini-test\",\"thinking\":\"inspect\",\"content\":\"reply ok\"}\n"
+        } else {
+          jsonLine = "{\"title\":\"\(src.displayName) task \(idx)\(secretNote)\",\"workspace\":\"\(ws)\",\"model\":\"deepseek-flash\",\"status\":\"\(status)\",\"pinned\":\(pinned),\"timestamp\":\"\(ts)\"}\n{\"role\":\"user\",\"content\":\"hello\(secretNote)\",\"timestamp\":\"\(ts)\"}\n{\"role\":\"assistant\",\"content\":\"hi there\",\"reasoning\":\"r\",\"timestamp\":\"\(ts)\"}\n"
+        }
 
         if src == .claudeCode {
           let pDir = dir.appendingPathComponent("proj-\(ws)")
@@ -695,12 +862,13 @@ enum AlienHarnessADEntry {
           let cDir = dir.appendingPathComponent("conv-\(idx)")
           let logDir = cDir.appendingPathComponent(".system_generated/logs")
           try fm.createDirectory(at: logDir, withIntermediateDirectories: true)
-          try jsonLine.write(to: cDir.appendingPathComponent("session.json"), atomically: true, encoding: .utf8)
+          try "{\"title\":\"\(src.displayName) task \(idx)\",\"workspace\":\"\(ws)\",\"status\":\"\(status)\",\"pinned\":\(pinned),\"timestamp\":\"\(ts)\"}\n".write(to: cDir.appendingPathComponent("session.json"), atomically: true, encoding: .utf8)
           try jsonLine.write(to: logDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
         } else if src == .vscode {
           let wDir = dir.appendingPathComponent("ws-\(idx)/chatSessions")
           try fm.createDirectory(at: wDir, withIntermediateDirectories: true)
-          try jsonLine.write(to: wDir.appendingPathComponent("chat-\(idx).json"), atomically: true, encoding: .utf8)
+          let vsJson = "{\"title\":\"\(src.displayName) task \(idx)\",\"workspace\":\"\(ws)\",\"status\":\"\(status)\",\"pinned\":\(pinned),\"timestamp\":\"\(ts)\",\"requests\":[{\"message\":{\"text\":\"vs q\"},\"response\":[{\"value\":\"vs a\"}]}]}"
+          try vsJson.write(to: wDir.appendingPathComponent("chat-\(idx).json"), atomically: true, encoding: .utf8)
         } else {
           try fm.createDirectory(at: dir, withIntermediateDirectories: true)
           try jsonLine.write(to: dir.appendingPathComponent("sess-\(idx).jsonl"), atomically: true, encoding: .utf8)
@@ -718,6 +886,16 @@ enum AlienHarnessADEntry {
     let uniqueIconsOk = (Set(sources.map(\.sfSymbol)).count == 10)
     let sortedOk = isSortedDesc(fxStore.filteredSessions)
     let maskOk = !fxStore.sessions.contains { $0.title.contains("sk-test1234567890") }
+
+    // Verify real chat transcript loading across Antigravity, Claude Code, VS Code & generic JSONL
+    let agMsgs = fxStore.sessions.first(where: { $0.source == .antigravity }).map { SessionScanner.loadMessages(for: $0) } ?? []
+    let ccMsgs = fxStore.sessions.first(where: { $0.source == .claudeCode }).map { SessionScanner.loadMessages(for: $0) } ?? []
+    let vsMsgs = fxStore.sessions.first(where: { $0.source == .vscode }).map { SessionScanner.loadMessages(for: $0) } ?? []
+    let alMsgs = fxStore.sessions.first(where: { $0.source == .alienHarness }).map { SessionScanner.loadMessages(for: $0) } ?? []
+    let transcriptLoadOk = (agMsgs.count >= 2 && ccMsgs.count >= 2 && vsMsgs.count >= 2 && alMsgs.count >= 2)
+      && !alMsgs.contains { $0.content.contains("sk-test1234567890") }
+      && (agMsgs.last?.reasoning == "inspect")
+      && (ccMsgs.last?.reasoning == "plan")
 
     // Multi-criteria filter checks
     fxStore.selectedSource = .cursor
@@ -752,9 +930,11 @@ enum AlienHarnessADEntry {
       liveBySource[sp.source.rawValue] = sp.importedCount
     }
     let liveSortedOk = isSortedDesc(liveStore.filteredSessions)
+    let liveFirstWithMsgs = liveStore.sessions.prefix(5).first { !SessionScanner.loadMessages(for: $0, maxMessages: 10).isEmpty }
+    let liveLoadedCount = liveFirstWithMsgs.map { SessionScanner.loadMessages(for: $0, maxMessages: 20).count } ?? 0
 
-    let ok = all10Ok && uniqueIconsOk && sortedOk && maskOk
-      && srcFilterOk && timeFilterOk && wsFilterOk && pinFilterOk && combinedOk && liveSortedOk
+    let ok = all10Ok && uniqueIconsOk && sortedOk && maskOk && transcriptLoadOk
+      && srcFilterOk && timeFilterOk && wsFilterOk && pinFilterOk && combinedOk && liveSortedOk && (liveStore.sessions.isEmpty || liveLoadedCount > 0)
 
     let summary: [String: Any] = [
       "ok": ok,
@@ -763,6 +943,8 @@ enum AlienHarnessADEntry {
       "uniqueSourceIcons": Set(sources.map(\.sfSymbol)).count,
       "strictLastActiveOrder": sortedOk,
       "secretMaskCheck": maskOk,
+      "transcriptLoadOk": transcriptLoadOk,
+      "liveSampleMessagesLoaded": liveLoadedCount,
       "filters": [
         "source": srcFilterOk,
         "timeRange": timeFilterOk,

@@ -469,6 +469,40 @@ public final class HarnessRpcClient {
     }
   }
 
+  public func switchWorkspace(_ newPath: String, mode: String? = nil, apiKeyOverride: String? = nil) -> Bool {
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: newPath, isDirectory: &isDir), isDir.boolValue else {
+      lastError = "Workspace directory does not exist: \(newPath)"
+      return false
+    }
+    let resolved = URL(fileURLWithPath: newPath).standardizedFileURL.path
+    self.workspacePath = resolved
+    self.reloadWorkspaceFiles()
+    let effMode = mode ?? self.activeMode
+    self.activeMode = effMode
+    let effKey = (apiKeyOverride?.isEmpty == false) ? apiKeyOverride : self.lastApiKeyOverride
+    if let h = lastHarnessPath {
+      connect(
+        harnessPath: h,
+        provider: self.provider,
+        model: self.modelId,
+        apiBase: self.apiBase,
+        apiDialect: self.apiDialect,
+        apiKeyEnv: self.apiKeyEnv,
+        apiKeyOverride: effKey,
+        mode: effMode
+      )
+    }
+    self.terminalLines.append("[workspace] switched -> \(resolved) (mode=\(effMode), live=\(liveLlmEnabled))")
+    self.messages.append(
+      ADEChatMessage(
+        role: "system",
+        content: "Switched workspace to `\(resolved)` (mode: \(effMode), \(liveLlmEnabled ? "Live LLM" : "Local Only"))."
+      )
+    )
+    return true
+  }
+
   public func disconnect() {
     let oldProc = process
     let oldIn = stdinHandle
