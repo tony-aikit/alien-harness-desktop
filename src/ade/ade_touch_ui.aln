@@ -1,0 +1,217 @@
+;;; src/ade/ade_touch_ui.aln -- Single-source Pure-Alien Touch (AM_PROFILE_UI_V1) ADE UI.
+;;; Clean-room desktop/cross-platform view tree with Light/Dark theme, Mode selector,
+;;; Sidebar/Inspector/Drawer tabs, Action Cards, Reasoning toggle, and Goal progress.
+
+(caps haptic)
+
+;; m = #(dark mode left_tab right_tab bot_tab card_status thinking_on goal_pct approvals)
+(struct State (m (vec i64)) (prompt str))
+
+;; Start in Dark mode (m[0]=1) on Plan mode with one pending approval card.
+(def init () -> State
+  (make-State (vec 1 0 0 1 0 0 1 67 1) ""))
+
+;; Signed 32-bit packed RGBA palette:
+;; #(bg nav card fg sub surface accent accent_soft border track danger)
+(def pal ((dark i64)) -> (vec i64)
+  (if (= dark 1)
+    (vec 185340159
+         336927999
+         471738623
+         -117834497
+         -1734430465
+         657078527
+         176488447
+         406084863
+         876104447
+         741359871
+         -452852993)
+    (vec -218892033
+         -1
+         -1
+         303308031
+         1617327871
+         -336726785
+         8060927
+         -554827777
+         -521933569
+         -488181505
+         -452852993)))
+
+;; Pure event reducer for theme, modes, dock tabs, action cards, thinking, and prompt input.
+(def update ((s State) (ev Event))
+  (let* ((m (State-m s)) (hid (ev-handler-id ev)) (pr (State-prompt s))
+         (hap (vec (make-effect 3 "light"))))
+    (case hid
+      (1 (cons (make-State (vec-set m 0 (if (= (vec-get m 0) 1) 0 1)) pr) hap))
+      (2 (cons (make-State (vec-set m 1 0) pr) hap))
+      (3 (cons (make-State (vec-set m 1 1) pr) hap))
+      (4 (cons (make-State (vec-set m 1 2) pr) hap))
+      (5 (cons (make-State (vec-set m 1 3) pr) hap))
+      (6 (cons (make-State (vec-set m 2 0) pr) hap))
+      (7 (cons (make-State (vec-set m 2 1) pr) hap))
+      (8 (cons (make-State (vec-set m 2 2) pr) hap))
+      (9 (cons (make-State (vec-set m 3 0) pr) hap))
+      (10 (cons (make-State (vec-set m 3 1) pr) hap))
+      (11 (cons (make-State (vec-set m 3 2) pr) hap))
+      (12 (cons (make-State (vec-set m 4 0) pr) hap))
+      (13 (cons (make-State (vec-set m 4 1) pr) hap))
+      (14 (cons (make-State (vec-set m 4 2) pr) hap))
+      (15 (cons (make-State (vec-set (vec-set m 5 1) 8 0) pr) hap))
+      (16 (cons (make-State (vec-set (vec-set m 5 2) 8 0) pr) hap))
+      (17 (cons (make-State (vec-set m 6 (if (= (vec-get m 6) 1) 0 1)) pr) hap))
+      (18 (cons (make-State m (ev-text ev)) nil))
+      (19 (cons (make-State (vec-set m 7 (mob-clamp (+ (vec-get m 7) 10) 0 100)) pr) hap))
+      (t (cons s nil)))))
+
+;; Vertical flexbox style helper in Q4 pixels.
+(def st-col ((h i64) (p i64) (gap i64) (grow i64))
+  (make-style -1 h 0 536870911 0 536870911 p p p p gap grow 1 (if (> grow 0) 0 -1) 3 0 255))
+
+;; Horizontal flexbox style helper in Q4 pixels.
+(def st-row ((h i64) (px i64) (py i64) (gap i64) (align i64) (just i64))
+  (make-style -1 h 0 536870911 0 536870911 py px py px gap 0 1 -1 align just 255))
+
+;; Styled AM_VIEW_TEXT label helper.
+(def lbl ((k i64) (fg i64) (sz i64) (wt i64) (txt str))
+  (v-node 4 k (vec (make-prop 2 fg) (make-prop 3 sz) (make-prop 4 wt)
+                   (make-prop 14 2) (make-prop 100 txt))
+          nil nil (default-style) nil))
+
+;; Primary CTA button helper.
+(def cta-btn ((k i64) (bg i64) (fg i64) (txt str) (hid i64))
+  (v-node 5 k (vec (make-prop 1 bg) (make-prop 2 fg) (make-prop 3 208) (make-prop 4 700)
+                   (make-prop 5 160) (make-prop 11 1) (make-prop 27 160) (make-prop 28 3)
+                   (make-prop 100 txt))
+          (vec (make-bind 2 hid)) nil
+          (make-style -1 528 0 536870911 0 536870911 48 160 48 160 0 0 1 -1 1 1 255) nil))
+
+;; Interactive chip/tab button helper.
+(def chip-btn ((k i64) (active bool) (pl (vec i64)) (txt str) (hid i64))
+  (v-node 5 k (vec (make-prop 1 (if active (vec-get pl 6) (vec-get pl 5)))
+                   (make-prop 2 (if active -1 (vec-get pl 3)))
+                   (make-prop 3 192) (make-prop 4 600) (make-prop 5 208) (make-prop 11 1)
+                   (make-prop 22 (if active 2 0)) (make-prop 100 txt)
+                   (make-prop 104 (if active "chrome:chip_active" "chrome:chip")))
+          (vec (make-bind 2 hid)) nil
+          (make-style -1 464 0 536870911 0 536870911 32 128 32 128 0 0 1 -1 1 1 255) nil))
+
+;; Top ADE navigation header with mode label and theme switcher.
+(def ade-nav ((m (vec i64)) (pl (vec i64)))
+  (let ((dark (vec-get m 0)))
+    (v-node 2 10 (vec (make-prop 1 (vec-get pl 1)) (make-prop 6 16) (make-prop 7 (vec-get pl 8))
+                      (make-prop 104 "chrome:nav")) nil
+      (vec
+        (v-node 1 1 nil nil
+          (vec (lbl 1 (vec-get pl 3) 288 700 "Alien Harness ADE")
+               (lbl 2 (vec-get pl 4) 176 400 "Pure-Alien RPC | AGUL Desktop IR"))
+          (st-col -1 0 16 1) nil)
+        (cta-btn 2 (vec-get pl 5) (vec-get pl 3) (if (= dark 1) "Light" "Dark") 1))
+      (make-style -1 880 0 536870911 0 536870911 96 192 96 192 128 0 1 -1 1 0 255) nil)))
+
+;; Execution mode selector bar (Plan / Act / Architect / Review).
+(def mode-bar ((mode i64) (pl (vec i64)))
+  (v-node 2 11 nil nil
+    (vec (chip-btn 1 (= mode 0) pl "Plan" 2)
+         (chip-btn 2 (= mode 1) pl "Act" 3)
+         (chip-btn 3 (= mode 2) pl "Architect" 4)
+         (chip-btn 4 (= mode 3) pl "Review" 5))
+    (st-row 512 0 16 80 1 0) nil))
+
+;; Left sidebar summary card (Files / Sessions / Plugins).
+(def sidebar-card ((tab i64) (pl (vec i64)))
+  (v-node 1 12 (vec (make-prop 1 (vec-get pl 2)) (make-prop 5 192) (make-prop 6 16)
+                    (make-prop 7 (vec-get pl 8)) (make-prop 104 "chrome:card")) nil
+    (vec
+      (v-node 2 1 nil nil
+        (vec (chip-btn 1 (= tab 0) pl "Files" 6)
+             (chip-btn 2 (= tab 1) pl "Sessions" 7)
+             (chip-btn 3 (= tab 2) pl "Plugins" 8))
+        (st-row 480 0 0 80 1 0) nil)
+      (lbl 2 (vec-get pl 4) 176 400
+           (cond
+             ((= tab 0) "Workspace: src/plugins/ (6 pure leaf modules), src/ade/, macos/")
+             ((= tab 1) "Sessions: active RPC stream | worktree: main | secret-mask armed")
+             (t "Plugins: 10 slots registered (core locked, 0 copied assets)"))))
+    (st-col -1 144 96 0) nil))
+
+;; Center chat card with collapsible reasoning, action card approval, and prompt input.
+(def chat-card ((m (vec i64)) (prompt str) (pl (vec i64)))
+  (let* ((cst (vec-get m 5))
+         (think (vec-get m 6))
+         (status-txt (cond ((= cst 1) "APPROVED") ((= cst 2) "DENIED") (t "PENDING"))))
+    (v-node 1 13 (vec (make-prop 1 (vec-get pl 2)) (make-prop 5 192) (make-prop 6 16)
+                      (make-prop 7 (vec-get pl 8)) (make-prop 104 "chrome:card")) nil
+      (vec
+        (v-node 2 1 nil nil
+          (vec (lbl 1 (vec-get pl 3) 224 700 "Agent Chat & Action Card")
+               (v-spacer 2 (make-style -1 -1 0 536870911 0 536870911 0 0 0 0 0 1 1 0 0 0 255))
+               (lbl 3 (vec-get pl 6) 176 700 status-txt))
+          (st-row 384 0 0 0 1 0) nil)
+        (lbl 2 (vec-get pl 4) 176 400
+             (if (= think 1)
+               "Reasoning: Verified 6 clean-room leaf libs under --strict-types --caps none."
+               "Reasoning hidden"))
+        (v-node 2 3 nil nil
+          (vec (cta-btn 1 (vec-get pl 6) -1 "Approve" 15)
+               (cta-btn 2 (vec-get pl 10) -1 "Deny" 16)
+               (chip-btn 3 (= think 1) pl "Thinking" 17))
+          (st-row 544 0 0 80 1 0) nil)
+        (v-node 6 4 (vec (make-prop 1 (vec-get pl 5)) (make-prop 2 (vec-get pl 3))
+                         (make-prop 3 208) (make-prop 5 128) (make-prop 6 16)
+                         (make-prop 7 (vec-get pl 8)) (make-prop 11 1) (make-prop 16 1)
+                         (make-prop 100 prompt)
+                         (make-prop 101 "Prompt agent, /graph, /goal, or @file...")
+                         (make-prop 103 "ADE prompt input"))
+                (vec (make-bind 4 18)) nil
+                (make-style -1 592 0 536870911 0 536870911 64 144 64 144 0 0 1 -1 1 0 255) nil))
+      (st-col -1 144 96 0) nil)))
+
+;; Right inspector card (Diff / CodeGraph / Goal Driver progress).
+(def inspector-card ((m (vec i64)) (pl (vec i64)))
+  (let* ((tab (vec-get m 3))
+         (pct (vec-get m 7))
+         (bar-w (* pct 40)))
+    (v-node 1 14 (vec (make-prop 1 (vec-get pl 2)) (make-prop 5 192) (make-prop 6 16)
+                      (make-prop 7 (vec-get pl 8)) (make-prop 104 "chrome:card")) nil
+      (vec
+        (v-node 2 1 nil nil
+          (vec (chip-btn 1 (= tab 0) pl "Diff" 9)
+               (chip-btn 2 (= tab 1) pl "CodeGraph" 10)
+               (chip-btn 3 (= tab 2) pl "Goal" 11))
+          (st-row 480 0 0 80 1 0) nil)
+        (lbl 2 (vec-get pl 4) 176 400
+             (cond
+               ((= tab 0) "Diff: clean-room Pure-Alien leaf modules ready for review")
+               ((= tab 1) "CodeGraph: db.graph symbols, callers, blast-radius, audit")
+               (t (str-cat "Goal Progress: " (str-cat (int->str pct) "%")))))
+        (v-node 0 3 (vec (make-prop 1 (vec-get pl 9)) (make-prop 5 80) (make-prop 12 1)) nil
+          (vec (v-node 0 1 (vec (make-prop 1 (vec-get pl 6)) (make-prop 5 80)) nil nil
+                       (make-style bar-w 128 0 536870911 0 536870911 0 0 0 0 0 0 0 -1 0 0 255) nil))
+          (make-style -1 128 0 536870911 0 536870911 0 0 0 0 0 0 1 -1 0 0 255) nil)
+        (cta-btn 4 (vec-get pl 5) (vec-get pl 3) "Advance Goal +10%" 19))
+      (st-col -1 144 96 0) nil)))
+
+;; Bottom drawer tab bar (Team / Terminal / Jobs).
+(def drawer-bar ((tab i64) (pl (vec i64)))
+  (v-node 2 30 (vec (make-prop 1 (vec-get pl 1)) (make-prop 6 16) (make-prop 7 (vec-get pl 8))
+                    (make-prop 104 "chrome:tabbar")) nil
+    (vec (chip-btn 1 (= tab 0) pl "Team" 12)
+         (chip-btn 2 (= tab 1) pl "Terminal" 13)
+         (chip-btn 3 (= tab 2) pl "Jobs" 14))
+    (make-style -1 768 0 536870911 0 536870911 80 160 96 160 96 0 1 -1 1 0 255) nil))
+
+;; Declarative root ViewTree for the Alien Harness ADE.
+(def view ((s State))
+  (let* ((m (State-m s)) (pl (pal (vec-get m 0))))
+    (v-node 1 1 (vec (make-prop 1 (vec-get pl 0)) (make-prop 104 "chrome:root")) nil
+      (vec
+        (ade-nav m pl)
+        (v-node 8 20 (vec (make-prop 1 (vec-get pl 0))) nil
+          (vec (mode-bar (vec-get m 1) pl)
+               (sidebar-card (vec-get m 2) pl)
+               (chat-card m (State-prompt s) pl)
+               (inspector-card m pl))
+          (st-col -1 144 112 1) nil)
+        (drawer-bar (vec-get m 4) pl))
+      (st-col -1 0 0 1) nil)))

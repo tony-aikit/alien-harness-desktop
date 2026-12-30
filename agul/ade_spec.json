@@ -1,0 +1,287 @@
+{
+  "id": "alien-harness-desktop",
+  "title": "Alien Harness ADE",
+  "target": "alien-touch-macos",
+  "version": "0.2.0",
+  "minWindowWidth": 960,
+  "minWindowHeight": 600,
+  "transport": {
+    "kind": "alien-harness-rpc",
+    "command": "alien-harness",
+    "args": [
+      "--mode",
+      "rpc"
+    ],
+    "capabilities": [
+      "chat",
+      "read",
+      "grep",
+      "find",
+      "edit",
+      "codegraph",
+      "agent-team",
+      "terminal"
+    ]
+  },
+  "panes": [
+    {
+      "id": "files",
+      "title": "Workspace",
+      "kind": "file-tree",
+      "region": "left",
+      "minWidth": 200,
+      "minHeight": 240,
+      "closable": true
+    },
+    {
+      "id": "chat",
+      "title": "Agent Chat",
+      "kind": "chat-thread",
+      "region": "center",
+      "minWidth": 360,
+      "minHeight": 240,
+      "closable": false
+    },
+    {
+      "id": "diff",
+      "title": "Code & Diff",
+      "kind": "code-diff",
+      "region": "right",
+      "minWidth": 280,
+      "minHeight": 240,
+      "closable": true
+    },
+    {
+      "id": "approval",
+      "title": "Approval Guard",
+      "kind": "approval-sheet",
+      "region": "modal",
+      "minWidth": 320,
+      "minHeight": 160,
+      "closable": false
+    },
+    {
+      "id": "palette",
+      "title": "Command Palette",
+      "kind": "command-palette",
+      "region": "modal",
+      "minWidth": 360,
+      "minHeight": 180,
+      "closable": true
+    },
+    {
+      "id": "codegraph",
+      "title": "CodeGraph",
+      "kind": "codegraph-view",
+      "region": "right",
+      "minWidth": 280,
+      "minHeight": 200,
+      "closable": true,
+      "requiresMode": "plan"
+    },
+    {
+      "id": "team",
+      "title": "Agent Team",
+      "kind": "agent-team",
+      "region": "bottom",
+      "minWidth": 280,
+      "minHeight": 160,
+      "closable": true
+    },
+    {
+      "id": "terminal",
+      "title": "Terminal",
+      "kind": "terminal",
+      "region": "bottom",
+      "minWidth": 300,
+      "minHeight": 160,
+      "closable": true,
+      "requiresMode": "act"
+    },
+    {
+      "id": "sessions",
+      "title": "Sessions & Worktrees",
+      "kind": "file-tree",
+      "region": "left",
+      "minWidth": 220,
+      "minHeight": 160,
+      "closable": true,
+      "sourceContract": "dsh-client-ui-session-panel+worktree"
+    },
+    {
+      "id": "action-cards",
+      "title": "Action Cards",
+      "kind": "action-cards",
+      "region": "right",
+      "minWidth": 220,
+      "minHeight": 160,
+      "closable": true,
+      "sourceContract": "dsh-client-ui-action-cards"
+    },
+    {
+      "id": "deliverables",
+      "title": "Goal & Deliverables",
+      "kind": "deliverables",
+      "region": "right",
+      "minWidth": 220,
+      "minHeight": 160,
+      "closable": true,
+      "sourceContract": "dsh-client-ui-goal+deliverables"
+    },
+    {
+      "id": "jobs",
+      "title": "Jobs & Schedule",
+      "kind": "job-queue",
+      "region": "bottom",
+      "minWidth": 220,
+      "minHeight": 160,
+      "closable": true,
+      "sourceContract": "dsh-client-ui-jobs+schedule"
+    },
+    {
+      "id": "plugins",
+      "title": "Plugin Manager",
+      "kind": "inspector",
+      "region": "right",
+      "minWidth": 220,
+      "minHeight": 160,
+      "closable": true,
+      "sourceContract": "dsh-client-ui-plugin-manager+slots"
+    }
+  ],
+  "layout": {
+    "type": "split",
+    "id": "split-root",
+    "direction": "horizontal",
+    "ratio": 0.2,
+    "first": {
+      "type": "leaf",
+      "paneId": "files"
+    },
+    "second": {
+      "type": "split",
+      "id": "split-main-bottom",
+      "direction": "vertical",
+      "ratio": 0.72,
+      "first": {
+        "type": "split",
+        "id": "split-center-right",
+        "direction": "horizontal",
+        "ratio": 0.54,
+        "first": {
+          "type": "leaf",
+          "paneId": "chat"
+        },
+        "second": {
+          "type": "split",
+          "id": "split-right-stack",
+          "direction": "vertical",
+          "ratio": 0.58,
+          "first": {
+            "type": "leaf",
+            "paneId": "diff"
+          },
+          "second": {
+            "type": "leaf",
+            "paneId": "codegraph"
+          }
+        }
+      },
+      "second": {
+        "type": "leaf",
+        "paneId": "team"
+      }
+    }
+  },
+  "keybindings": [
+    {
+      "id": "kb-palette",
+      "chord": "Mod+K",
+      "action": "palette.toggle",
+      "scope": "global"
+    },
+    {
+      "id": "kb-sidebar",
+      "chord": "Mod+B",
+      "action": "pane.toggle:files",
+      "scope": "global"
+    },
+    {
+      "id": "kb-drawer",
+      "chord": "Mod+J",
+      "action": "drawer.toggle",
+      "scope": "global"
+    },
+    {
+      "id": "kb-graph",
+      "chord": "Mod+Shift+G",
+      "action": "pane.focus:codegraph",
+      "scope": "global"
+    },
+    {
+      "id": "kb-approve",
+      "chord": "Mod+Enter",
+      "action": "approval.confirm",
+      "scope": "modal",
+      "paneId": "approval"
+    },
+    {
+      "id": "kb-deny",
+      "chord": "Escape",
+      "action": "modal.dismiss",
+      "scope": "modal"
+    }
+  ],
+  "menuBar": [
+    {
+      "menu": "File",
+      "label": "Command Palette",
+      "action": "palette.toggle",
+      "chord": "Mod+K"
+    },
+    {
+      "menu": "View",
+      "label": "Toggle Workspace",
+      "action": "pane.toggle:files",
+      "chord": "Mod+B"
+    },
+    {
+      "menu": "View",
+      "label": "Toggle Bottom Drawer",
+      "action": "drawer.toggle",
+      "chord": "Mod+J"
+    },
+    {
+      "menu": "View",
+      "label": "Focus CodeGraph",
+      "action": "pane.focus:codegraph",
+      "chord": "Mod+Shift+G"
+    }
+  ],
+  "statusBar": [
+    {
+      "id": "sb-mode",
+      "label": "Mode",
+      "align": "left",
+      "binding": "session.mode"
+    },
+    {
+      "id": "sb-state",
+      "label": "Agent",
+      "align": "left",
+      "binding": "agent.state"
+    },
+    {
+      "id": "sb-cost",
+      "label": "Cost",
+      "align": "right",
+      "binding": "ledger.totalUsd"
+    },
+    {
+      "id": "sb-cache",
+      "label": "Cache",
+      "align": "right",
+      "binding": "ledger.hitRatePct"
+    }
+  ]
+}

@@ -1,0 +1,136 @@
+;;; src/plugins/plugin_registry.aln -- Clean-room static plugin slot registry,
+;;; permission/agent presets, and deterministic secret masking scanner.
+;;; Pure-Alien (--strict-types --caps none) leaf module.
+
+(module plugin_registry
+  (export
+    PluginEntry make-pluginentry pluginentry-id pluginentry-slot pluginentry-enabled
+    pluginentry-core pluginentry-tier pluginentry-contract
+    default-ade-plugins toggle-plugin plugins-in-slot
+    preset-allows-tier? agent-preset-mode mask-secrets)
+
+  ;; Static desktop plugin manifest entry mapped to a UI dock slot.
+  (struct PluginEntry
+    (id str)
+    (slot sym)
+    (enabled bool)
+    (core bool)
+    (tier sym)
+    (contract str))
+
+  ;; Built-in clean-room ADE plugin catalog.
+  (def default-ade-plugins () -> (list PluginEntry)
+    (list
+      (make-pluginentry "files" 'left t t 'read "workspace-files")
+      (make-pluginentry "sessions" 'left t t 'read "session-panel")
+      (make-pluginentry "plugins" 'left t t 'read "plugin-manager")
+      (make-pluginentry "chat" 'center t t 'read "chat-thread")
+      (make-pluginentry "action-cards" 'right t t 'write "action-cards")
+      (make-pluginentry "codegraph" 'right t nil 'read "codegraph-view")
+      (make-pluginentry "goal" 'right t nil 'write "goal-driver")
+      (make-pluginentry "team" 'bottom t nil 'read "agent-team")
+      (make-pluginentry "terminal" 'bottom t nil 'exec "terminal-host")
+      (make-pluginentry "approval" 'modal t t 'exec "approval-guard")))
+
+  ;; Toggle a plugin by id; refuse disabling core plugins or toggling unknown ids.
+  (def- toggle-loop ((ps (list PluginEntry)) (id str) (enable bool))
+      -> (pair bool (list PluginEntry))
+    (if (null ps)
+      (cons nil nil)
+      (let ((p (car ps)))
+        (if (equal (pluginentry-id p) id)
+          (if (and (not enable) (pluginentry-core p))
+            (cons nil ps)
+            (let* ((upd (make-pluginentry (pluginentry-id p) (pluginentry-slot p) enable
+                                          (pluginentry-core p) (pluginentry-tier p)
+                                          (pluginentry-contract p)))
+                   (rest (cdr ps)))
+              (cons t (cons upd rest))))
+          (let ((r (toggle-loop (cdr ps) id enable)))
+            (if (car r)
+              (cons t (cons p (cdr r)))
+              (cons nil ps)))))))
+
+  ;; Public plugin toggle returning (ok . updated-list).
+  (def toggle-plugin ((plugins (list PluginEntry)) (id str) (enable bool))
+      -> (pair bool (list PluginEntry))
+    (toggle-loop plugins id enable))
+
+  ;; Return enabled plugins assigned to the requested dock slot.
+  (def plugins-in-slot ((plugins (list PluginEntry)) (slot sym)) -> (list PluginEntry)
+    (cond
+      ((null plugins) nil)
+      ((and (pluginentry-enabled (car plugins)) (eq (pluginentry-slot (car plugins)) slot))
+       (cons (car plugins) (plugins-in-slot (cdr plugins) slot)))
+      (t (plugins-in-slot (cdr plugins) slot))))
+
+  ;; Fail-closed permission preset gate mapping preset + tool tier -> bool.
+  (def preset-allows-tier? ((preset sym) (tier sym)) -> bool
+    (cond
+      ((or (eq preset 'read-only) (eq preset 'plan)) (eq tier 'read))
+      ((eq preset 'act) (or (eq tier 'read) (eq tier 'write)))
+      ((eq preset 'full-auto) (or (eq tier 'read) (eq tier 'write) (eq tier 'exec)))
+      (t nil)))
+
+  ;; Map agent preset label to its default execution mode.
+  (def agent-preset-mode ((preset sym)) -> sym
+    (cond
+      ((eq preset 'coder) 'act)
+      ((eq preset 'architect) 'architect)
+      ((eq preset 'reviewer) 'review)
+      (t 'plan)))
+
+  ;; Return true when byte b is allowed inside a secret token ([A-Za-z0-9._-]).
+  (def- token-byte? ((b i64)) -> bool
+    (or (and (fx>= b 65) (fx<= b 90))
+        (and (fx>= b 97) (fx<= b 122))
+        (and (fx>= b 48) (fx<= b 57))
+        (fx= b 46)
+        (fx= b 95)
+        (fx= b 45)))
+
+  ;; Check whether txt matches prefix verbatim starting at index i.
+  (def- prefix-at? ((txt str) (i i64) (n i64) (pfx str) (j i64) (plen i64)) -> bool
+    (cond
+      ((fx>= j plen) t)
+      ((fx>= (fx+ i j) n) nil)
+      ((not (fx= (byte txt (fx+ i j)) (byte pfx j))) nil)
+      (t (prefix-at? txt i n pfx (fx+ j 1) plen))))
+
+  ;; Return secret prefix length at index i, or 0 if none matches.
+  (def- secret-prefix-len ((txt str) (i i64) (n i64)) -> i64
+    (cond
+      ((prefix-at? txt i n "sk-" 0 3) 3)
+      ((prefix-at? txt i n "ghp_" 0 4) 4)
+      ((prefix-at? txt i n "AIza" 0 4) 4)
+      ((prefix-at? txt i n "AKIA" 0 4) 4)
+      ((prefix-at? txt i n "Bearer " 0 7) 7)
+      (t 0)))
+
+  ;; Advance past contiguous secret token characters.
+  (def- scan-token-end ((txt str) (i i64) (n i64)) -> i64
+    (if (and (fx< i n) (token-byte? (byte txt i)))
+      (scan-token-end txt (fx+ i 1) n)
+      i))
+
+  ;; Single-pass deterministic scanner replacing known secret tokens with [REDACTED].
+  (def- mask-loop ((txt str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (let ((plen (secret-prefix-len txt i n)))
+        (if (fx> plen 0)
+          (let* ((tok-start (fx+ i plen))
+                 (tok-end (scan-token-end txt tok-start n))
+                 (tok-len (fx- tok-end tok-start)))
+            (cond
+              ((and (fx>= tok-len 8) (fx= plen 7))
+               (mask-loop txt tok-end n (strbuf-push-str! sb "Bearer [REDACTED]")))
+              ((fx>= tok-len 8)
+               (mask-loop txt tok-end n (strbuf-push-str! sb "[REDACTED]")))
+              (t
+               (mask-loop txt (fx+ i 1) n (strbuf-push-byte! sb (byte txt i))))))
+          (mask-loop txt (fx+ i 1) n (strbuf-push-byte! sb (byte txt i)))))))
+
+  ;; Replace sk-, ghp_, AIza, AKIA, and Bearer tokens (len >= 8) with [REDACTED].
+  (def mask-secrets ((txt str)) -> str
+    (mask-loop txt 0 (len txt) (strbuf-new (len txt)))))

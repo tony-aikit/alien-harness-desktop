@@ -1,0 +1,87 @@
+;;; tests/pit_plugin_registry_test.aln -- Unit, boundary, and PIT tests for plugin_registry.aln
+
+(import plugin_registry :as pr)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Return true if every plugin in ps is enabled.
+(def- all-enabled? ((ps (list pr/PluginEntry))) -> bool
+  (cond
+    ((null ps) t)
+    ((not (pr/pluginentry-enabled (car ps))) nil)
+    (t (all-enabled? (cdr ps)))))
+
+;; Return count of core plugins in ps.
+(def- count-core ((ps (list pr/PluginEntry))) -> i64
+  (if (null ps)
+    0
+    (fx+ (if (pr/pluginentry-core (car ps)) 1 0) (count-core (cdr ps)))))
+
+;; Test plugin registry defaults, toggling, core lock, and slot lookup.
+(def- test-registry () -> bool !io
+  (let* ((ps (pr/default-ade-plugins))
+         (t-core (pr/toggle-plugin ps "chat" nil))
+         (t-unk (pr/toggle-plugin ps "nonexistent" nil))
+         (t-off (pr/toggle-plugin ps "team" nil))
+         (t-on (pr/toggle-plugin (cdr t-off) "team" t))
+         (bot-all (pr/plugins-in-slot ps 'bottom))
+         (bot-off (pr/plugins-in-slot (cdr t-off) 'bottom)))
+    (and (assert-true (fx= (len ps) 10) "default-10-plugins")
+         (assert-true (all-enabled? ps) "default-all-enabled")
+         (assert-true (fx= (count-core ps) 6) "default-6-core")
+         (assert-true (not (car t-core)) "refuse-disable-core")
+         (assert-true (not (car (pr/toggle-plugin ps "files" nil))) "core-files-locked")
+         (assert-true (not (car (pr/toggle-plugin ps "sessions" nil))) "core-sessions-locked")
+         (assert-true (not (car (pr/toggle-plugin ps "plugins" nil))) "core-plugins-locked")
+         (assert-true (not (car (pr/toggle-plugin ps "action-cards" nil))) "core-cards-locked")
+         (assert-true (not (car (pr/toggle-plugin ps "approval" nil))) "core-approval-locked")
+         (assert-true (not (car t-unk)) "refuse-unknown-id")
+         (assert-true (car t-off) "disable-optional-ok")
+         (assert-true (fx= (len bot-all) 2) "bottom-2-enabled")
+         (assert-true (fx= (len bot-off) 1) "bottom-1-after-disable")
+         (assert-true (car t-on) "re-enable-ok")
+         (assert-true (fx= (len (pr/plugins-in-slot (cdr t-on) 'bottom)) 2) "bottom-2-reenabled")
+         (assert-true (fx= (len (pr/plugins-in-slot ps 'unknown)) 0) "unknown-slot-empty"))))
+
+;; Test permission presets (fail-closed) and agent presets.
+(def- test-presets () -> bool !io
+  (and (assert-true (pr/preset-allows-tier? 'read-only 'read) "ro-read")
+       (assert-true (not (pr/preset-allows-tier? 'read-only 'write)) "ro-no-write")
+       (assert-true (pr/preset-allows-tier? 'plan 'read) "plan-read")
+       (assert-true (not (pr/preset-allows-tier? 'plan 'exec)) "plan-no-exec")
+       (assert-true (pr/preset-allows-tier? 'act 'read) "act-read")
+       (assert-true (pr/preset-allows-tier? 'act 'write) "act-write")
+       (assert-true (not (pr/preset-allows-tier? 'act 'exec)) "act-no-exec")
+       (assert-true (pr/preset-allows-tier? 'full-auto 'read) "fa-read")
+       (assert-true (pr/preset-allows-tier? 'full-auto 'write) "fa-write")
+       (assert-true (pr/preset-allows-tier? 'full-auto 'exec) "fa-exec")
+       (assert-true (not (pr/preset-allows-tier? 'unknown 'read)) "unknown-preset-deny")
+       (assert-true (eq (pr/agent-preset-mode 'coder) 'act) "agent-coder")
+       (assert-true (eq (pr/agent-preset-mode 'architect) 'architect) "agent-arch")
+       (assert-true (eq (pr/agent-preset-mode 'reviewer) 'review) "agent-rev")
+       (assert-true (eq (pr/agent-preset-mode 'researcher) 'plan) "agent-default")))
+
+;; Test single-pass secret masking scanner for all prefixes and short non-secrets.
+(def- test-mask-secrets () -> bool !io
+  (and (assert-true (equal (pr/mask-secrets "no secrets here") "no secrets here") "mask-plain")
+       (assert-true (equal (pr/mask-secrets "key=sk-12345678 ok") "key=[REDACTED] ok") "mask-sk-8")
+       (assert-true (equal (pr/mask-secrets "key=sk-1234567 ok") "key=sk-1234567 ok") "mask-sk-7-keep")
+       (assert-true (equal (pr/mask-secrets "ghp_AbCd_09-xy.Z!") "[REDACTED]!") "mask-ghp")
+       (assert-true (equal (pr/mask-secrets "AIzaSyAbCd1234") "[REDACTED]") "mask-aiza")
+       (assert-true (equal (pr/mask-secrets "AKIAIOSFODNN7EXAMPLE") "[REDACTED]") "mask-akia")
+       (assert-true (equal (pr/mask-secrets "Authorization: Bearer tok_12345678")
+                           "Authorization: Bearer [REDACTED]") "mask-bearer")
+       (assert-true (equal (pr/mask-secrets "short Bearer abcdefg") "short Bearer abcdefg") "mask-bearer-short")
+       (assert-true (equal (pr/mask-secrets "Bearer 12345678") "Bearer [REDACTED]") "mask-bearer-exact-8")
+       (assert-true (equal (pr/mask-secrets "sk-az09AZ._-1") "[REDACTED]") "mask-token-bounds")
+       (assert-true (equal (pr/mask-secrets "ab sk") "ab sk") "mask-trunc-sk")
+       (assert-true (equal (pr/mask-secrets "ghp") "ghp") "mask-trunc-ghp")
+       (assert-true (equal (pr/mask-secrets "edge sk-") "edge sk-") "mask-eof-pfx")))
+
+;; Run all plugin_registry tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-registry) (test-presets) (test-mask-secrets))
+    (progn (print "[PASS] pit_plugin_registry_test") 0)
+    (progn (print "[FAIL] pit_plugin_registry_test") 1)))

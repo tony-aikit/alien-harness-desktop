@@ -1,0 +1,73 @@
+;;; src/plugins/action_cards.aln -- Clean-room interactive action & approval card state machine.
+;;; Pure-Alien (--strict-types --caps none) leaf module covering action cards, risk gating,
+;;; explicit confirmation checks, and collapsed card summaries.
+
+(module action_cards
+  (export
+    ActionCard make-actioncard actioncard-id actioncard-title actioncard-tool
+    actioncard-risk actioncard-status actioncard-selected-opt actioncard-opt-count
+    make-pending-card card-requires-explicit-confirm? card-transition
+    count-pending-cards has-blocking-approval? format-card-summary)
+
+  ;; Typed action card awaiting or holding a user decision.
+  (struct ActionCard
+    (id str)
+    (title str)
+    (tool str)
+    (risk sym)
+    (status sym)
+    (selected-opt i64)
+    (opt-count i64))
+
+  ;; Normalize unknown risk labels to 'high (fail-closed).
+  (def- normalize-risk ((risk sym)) -> sym
+    (cond
+      ((eq risk 'low) 'low)
+      ((eq risk 'medium) 'medium)
+      ((eq risk 'critical) 'critical)
+      (t 'high)))
+
+  ;; Construct a pending ActionCard with validated option count and fail-closed risk.
+  (def make-pending-card ((id str) (title str) (tool str) (risk sym) (opt-count i64))
+      -> ActionCard
+    (let ((opts (if (fx< opt-count 1) 1 opt-count)))
+      (make-actioncard id title tool (normalize-risk risk) 'pending -1 opts)))
+
+  ;; Return true when a card requires explicit human confirmation.
+  (def card-requires-explicit-confirm? ((c ActionCard)) -> bool
+    (let ((r (actioncard-risk c)))
+      (or (eq r 'high) (eq r 'critical))))
+
+  ;; Apply a decision transition to a pending card; reject invalid transitions cleanly.
+  (def card-transition ((c ActionCard) (decision sym) (opt-idx i64)) -> (pair bool ActionCard)
+    (cond
+      ((not (eq (actioncard-status c) 'pending)) (cons nil c))
+      ((eq decision 'approved)
+       (if (and (fx>= opt-idx 0) (fx< opt-idx (actioncard-opt-count c)))
+         (cons t (make-actioncard (actioncard-id c) (actioncard-title c) (actioncard-tool c)
+                                  (actioncard-risk c) 'approved opt-idx (actioncard-opt-count c)))
+         (cons nil c)))
+      ((or (eq decision 'denied) (eq decision 'expired))
+       (cons t (make-actioncard (actioncard-id c) (actioncard-title c) (actioncard-tool c)
+                                (actioncard-risk c) decision -1 (actioncard-opt-count c))))
+      (t (cons nil c))))
+
+  ;; Count pending action cards in a list.
+  (def count-pending-cards ((cards (list ActionCard))) -> i64
+    (if (null cards)
+      0
+      (fx+ (if (eq (actioncard-status (car cards)) 'pending) 1 0)
+           (count-pending-cards (cdr cards)))))
+
+  ;; Return true if any pending card is high or critical risk.
+  (def has-blocking-approval? ((cards (list ActionCard))) -> bool
+    (cond
+      ((null cards) nil)
+      ((and (eq (actioncard-status (car cards)) 'pending)
+            (card-requires-explicit-confirm? (car cards))) t)
+      (t (has-blocking-approval? (cdr cards)))))
+
+  ;; Render a compact ASCII summary line for collapsed card UI.
+  (def format-card-summary ((c ActionCard)) -> str
+    (cat "[" (str (actioncard-status c)) ":" (str (actioncard-risk c)) "] "
+         (actioncard-id c) " " (actioncard-tool c) " - " (actioncard-title c))))

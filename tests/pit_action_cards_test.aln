@@ -1,0 +1,74 @@
+;;; tests/pit_action_cards_test.aln -- Unit, boundary, and PIT tests for action_cards.aln
+
+(import action_cards :as ac)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Test card construction, risk normalization, and option clamping.
+(def- test-make () -> bool !io
+  (let* ((c-low (ac/make-pending-card "c1" "Read" "read" 'low 0))
+         (c-med (ac/make-pending-card "c2" "Edit" "edit" 'medium 2))
+         (c-crit (ac/make-pending-card "c3" "Exec" "bash" 'critical 3))
+         (c-unk (ac/make-pending-card "c4" "Weird" "x" 'bogus -5)))
+    (and (assert-true (eq (ac/actioncard-risk c-low) 'low) "risk-low")
+         (assert-true (fx= (ac/actioncard-opt-count c-low) 1) "opt-clamp-0")
+         (assert-true (eq (ac/actioncard-risk c-med) 'medium) "risk-med")
+         (assert-true (fx= (ac/actioncard-opt-count c-med) 2) "opt-2")
+         (assert-true (eq (ac/actioncard-risk c-crit) 'critical) "risk-crit")
+         (assert-true (eq (ac/actioncard-risk c-unk) 'high) "risk-fail-closed-high")
+         (assert-true (fx= (ac/actioncard-opt-count c-unk) 1) "opt-clamp-neg")
+         (assert-true (eq (ac/actioncard-status c-low) 'pending) "status-pending")
+         (assert-true (fx= (ac/actioncard-selected-opt c-low) -1) "selected-init")
+         (assert-true (not (ac/card-requires-explicit-confirm? c-low)) "confirm-low")
+         (assert-true (not (ac/card-requires-explicit-confirm? c-med)) "confirm-med")
+         (assert-true (ac/card-requires-explicit-confirm? c-unk) "confirm-high")
+         (assert-true (ac/card-requires-explicit-confirm? c-crit) "confirm-crit"))))
+
+;; Test valid and invalid card state transitions.
+(def- test-transitions () -> bool !io
+  (let* ((c (ac/make-pending-card "a1" "Patch file" "edit" 'high 2))
+         (t-bad-neg (ac/card-transition c 'approved -1))
+         (t-bad-hi (ac/card-transition c 'approved 2))
+         (t-bad-dec (ac/card-transition c 'bogus 0))
+         (t-ok (ac/card-transition c 'approved 1))
+         (t-ok0 (ac/card-transition c 'approved 0))
+         (t-re (ac/card-transition (cdr t-ok) 'denied -1))
+         (t-den (ac/card-transition c 'denied 0))
+         (t-exp (ac/card-transition c 'expired 0)))
+    (and (assert-true (not (car t-bad-neg)) "reject-neg-opt")
+         (assert-true (not (car t-bad-hi)) "reject-oob-opt")
+         (assert-true (not (car t-bad-dec)) "reject-bad-decision")
+         (assert-true (car t-ok) "approve-opt-1")
+         (assert-true (eq (ac/actioncard-status (cdr t-ok)) 'approved) "status-approved")
+         (assert-true (fx= (ac/actioncard-selected-opt (cdr t-ok)) 1) "selected-1")
+         (assert-true (car t-ok0) "approve-opt-0")
+         (assert-true (fx= (ac/actioncard-selected-opt (cdr t-ok0)) 0) "selected-0")
+         (assert-true (not (car t-re)) "reject-non-pending")
+         (assert-true (eq (ac/actioncard-status (cdr t-re)) 'approved) "preserve-approved")
+         (assert-true (car t-den) "deny-ok")
+         (assert-true (eq (ac/actioncard-status (cdr t-den)) 'denied) "status-denied")
+         (assert-true (fx= (ac/actioncard-selected-opt (cdr t-den)) -1) "denied-sel-neg1")
+         (assert-true (car t-exp) "expire-ok")
+         (assert-true (eq (ac/actioncard-status (cdr t-exp)) 'expired) "status-expired"))))
+
+;; Test pending counts, blocking approvals, and summary formatting.
+(def- test-aggregate () -> bool !io
+  (let* ((c1 (ac/make-pending-card "c1" "Read" "read" 'low 1))
+         (c2 (ac/make-pending-card "c2" "Run" "bash" 'high 1))
+         (c2d (cdr (ac/card-transition c2 'denied -1)))
+         (c3 (ac/make-pending-card "c3" "Delete" "bash" 'critical 1)))
+    (and (assert-true (fx= (ac/count-pending-cards nil) 0) "count-nil")
+         (assert-true (fx= (ac/count-pending-cards (list c1 c2d c3)) 2) "count-2")
+         (assert-true (not (ac/has-blocking-approval? nil)) "block-nil")
+         (assert-true (not (ac/has-blocking-approval? (list c1 c2d))) "block-none")
+         (assert-true (ac/has-blocking-approval? (list c1 c2)) "block-high")
+         (assert-true (ac/has-blocking-approval? (list c1 c2d c3)) "block-crit")
+         (assert-true (equal (ac/format-card-summary c2) "[pending:high] c2 bash - Run") "summary-fmt"))))
+
+;; Run all action_cards tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-make) (test-transitions) (test-aggregate))
+    (progn (print "[PASS] pit_action_cards_test") 0)
+    (progn (print "[FAIL] pit_action_cards_test") 1)))

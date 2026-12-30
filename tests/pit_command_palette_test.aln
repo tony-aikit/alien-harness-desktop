@@ -1,0 +1,67 @@
+;;; tests/pit_command_palette_test.aln -- Unit, boundary, and PIT tests for command_palette.aln
+
+(import command_palette :as cp)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Test built-in ADE command registry and input trigger classification.
+(def- test-triggers-and-defaults () -> bool !io
+  (let ((cmds (cp/default-ade-commands)))
+    (and (assert-true (fx= (len cmds) 10) "default-10-cmds")
+         (assert-true (eq (cp/classify-input-trigger "") 'none) "trig-empty")
+         (assert-true (eq (cp/classify-input-trigger "/graph") 'slash) "trig-slash")
+         (assert-true (eq (cp/classify-input-trigger "@src/main.aln") 'mention) "trig-mention")
+         (assert-true (eq (cp/classify-input-trigger "#solve-split-2") 'symbol) "trig-symbol")
+         (assert-true (eq (cp/classify-input-trigger "hello") 'none) "trig-plain"))))
+
+;; Test ASCII case-insensitive fuzzy scoring across exact, prefix, substr, subseq, and miss.
+(def- test-scoring () -> bool !io
+  (let ((cg (cp/make-palettecmd "graph" "/graph" "Explore CodeGraph" 'code 'plan "Mod+Shift+G"))
+        (cp0 (cp/make-palettecmd "plan" "/plan" "Switch to Plan Mode" 'mode 'any "")))
+    (and (assert-true (fx= (cp/score-command "" cg) 10) "score-empty")
+         (assert-true (fx= (cp/score-command "/GRAPH" cg) 100) "score-exact-trigger")
+         (assert-true (fx= (cp/score-command "graph" cg) 100) "score-exact-id")
+         (assert-true (fx= (cp/score-command "gra" cg) 80) "score-prefix")
+         (assert-true (fx= (cp/score-command "odegr" cg) 50) "score-substr-title")
+         (assert-true (fx= (cp/score-command "xgr" cg) 25) "score-subseq")
+         (assert-true (fx= (cp/score-command "zzz" cg) 0) "score-miss")
+         (assert-true (fx= (cp/score-command "A" cp0) 50) "score-substr-a")
+         (assert-true (fx= (cp/score-command "Z" cp0) 0) "score-miss-z")
+         (assert-true (fx= (cp/score-command "stpm" cp0) 25) "score-subseq-title")
+         (assert-true (fx= (cp/score-command "Z" (cp/make-palettecmd "z" "/z" "zoom" 'ui 'any "")) 100) "score-upper-z")
+         (assert-true (fx= (cp/score-command "mode" cp0) 50) "score-substr-end")
+         (assert-true (fx= (cp/score-command "abcdefghijklmnop" cp0) 0) "score-longer-than-target")
+         (assert-true (fx= (cp/score-command "ab" (cp/make-palettecmd "x" "/x" "aab" 'ui 'any "")) 50) "score-repeat-substr")
+         (assert-true (fx= (cp/score-command "ac" (cp/make-palettecmd "x" "/x" "aabc" 'ui 'any "")) 25) "score-repeat-subseq")
+         (assert-true (cp/cmd-allowed-in-mode? cp0 'act) "mode-any")
+         (assert-true (cp/cmd-allowed-in-mode? cg 'plan) "mode-plan-ok")
+         (assert-true (not (cp/cmd-allowed-in-mode? cg 'act)) "mode-plan-denied"))))
+
+;; Test filtering, sorting descending by score, mode gating, and limit capping.
+(def- test-filter () -> bool !io
+  (let* ((cmds (cp/default-ade-commands))
+         (r-plan (cp/filter-palette-commands cmds "graph" 'plan 5))
+         (r-act (cp/filter-palette-commands cmds "graph" 'act 5))
+         (r-lim0 (cp/filter-palette-commands cmds "" 'plan 0))
+         (r-lim2 (cp/filter-palette-commands cmds "" 'plan 2))
+         (r-rank (cp/filter-palette-commands
+                   (list (cp/make-palettecmd "x" "/x" "alpha graph beta" 'ui 'any "")
+                         (cp/make-palettecmd "graph" "/graph" "CodeGraph" 'code 'any "")
+                         (cp/make-palettecmd "gph" "/gph" "grph tool" 'code 'any ""))
+                   "graph" 'plan 3)))
+    (and (assert-true (fx= (len r-plan) 1) "filter-plan-has-graph")
+         (assert-true (equal (cp/palettecmd-id (car r-plan)) "graph") "filter-plan-id")
+         (assert-true (fx= (len r-act) 0) "filter-act-hides-graph")
+         (assert-true (fx= (len r-lim0) 0) "filter-limit-0")
+         (assert-true (fx= (len r-lim2) 2) "filter-limit-2")
+         (assert-true (fx= (len r-rank) 2) "filter-rank-2")
+         (assert-true (equal (cp/palettecmd-id (car r-rank)) "graph") "rank-exact-first")
+         (assert-true (equal (cp/palettecmd-id (car (cdr r-rank))) "x") "rank-substr-second"))))
+
+;; Run all command_palette tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-triggers-and-defaults) (test-scoring) (test-filter))
+    (progn (print "[PASS] pit_command_palette_test") 0)
+    (progn (print "[FAIL] pit_command_palette_test") 1)))

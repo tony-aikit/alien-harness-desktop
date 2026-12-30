@@ -1,0 +1,75 @@
+;;; src/plugins/chunked_list.aln -- Clean-room O(1) virtualized chunked list viewport solver.
+;;; Pure-Alien (--strict-types --caps none) leaf module for 100K+ message and log threads.
+
+(module chunked_list
+  (export
+    ChunkWindow make-chunkwindow chunkwindow-first-idx chunkwindow-last-idx
+    chunkwindow-visible-count chunkwindow-top-spacer-px chunkwindow-bottom-spacer-px
+    chunkwindow-total-height-px
+    compute-window sticky-bottom? scroll-offset-for-index chunk-page-count)
+
+  ;; Computed virtual viewport window and pixel spacer offsets.
+  (struct ChunkWindow
+    (first-idx i64)
+    (last-idx i64)
+    (visible-count i64)
+    (top-spacer-px i64)
+    (bottom-spacer-px i64)
+    (total-height-px i64))
+
+  ;; Clamp integer v below to inclusive minimum lo.
+  (def- floor-i64 ((v i64) (lo i64)) -> i64
+    (if (fx< v lo) lo v))
+
+  ;; Clamp integer v above to inclusive maximum hi.
+  (def- ceil-i64 ((v i64) (hi i64)) -> i64
+    (if (fx> v hi) hi v))
+
+  ;; Clamp v into inclusive [lo, hi].
+  (def- clamp-i64 ((v i64) (lo i64) (hi i64)) -> i64
+    (ceil-i64 (floor-i64 v lo) hi))
+
+  ;; Compute O(1) visible slice and spacers for a fixed-height virtualized list.
+  (def compute-window ((total-items i64) (row-h i64) (scroll-y i64) (viewport-h i64) (overscan i64))
+      -> ChunkWindow
+    (if (fx<= total-items 0)
+      (make-chunkwindow 0 -1 0 0 0 0)
+      (let* ((rh (floor-i64 row-h 1))
+             (vh (floor-i64 viewport-h 1))
+             (ov (floor-i64 overscan 0))
+             (total-h (fx* total-items rh))
+             (max-scroll (floor-i64 (fx- total-h vh) 0))
+             (sy (clamp-i64 scroll-y 0 max-scroll))
+             (raw-first (fx/ sy rh))
+             (raw-last (fx/ (fx+ (fx+ sy vh) (fx- rh 1)) rh))
+             (first (floor-i64 (fx- raw-first ov) 0))
+             (last-excl (ceil-i64 (fx+ raw-last ov) total-items))
+             (last-idx (fx- last-excl 1))
+             (vis (fx- last-excl first))
+             (top-px (fx* first rh))
+             (bot-px (fx* (fx- total-items last-excl) rh)))
+        (make-chunkwindow first last-idx vis top-px bot-px total-h))))
+
+  ;; Return true when viewport is within threshold-px of the bottom (or fits content).
+  (def sticky-bottom? ((scroll-y i64) (viewport-h i64) (total-height i64) (threshold-px i64)) -> bool
+    (let* ((vh (floor-i64 viewport-h 1))
+           (th (floor-i64 total-height 0))
+           (thr (floor-i64 threshold-px 0))
+           (sy (floor-i64 scroll-y 0)))
+      (fx>= (fx+ (fx+ sy vh) thr) th)))
+
+  ;; Compute clamped scroll offset needed to bring item idx to the top of the viewport.
+  (def scroll-offset-for-index ((idx i64) (total-items i64) (row-h i64) (viewport-h i64)) -> i64
+    (let* ((n (floor-i64 total-items 0))
+           (rh (floor-i64 row-h 1))
+           (vh (floor-i64 viewport-h 1))
+           (total-h (fx* n rh))
+           (max-scroll (floor-i64 (fx- total-h vh) 0))
+           (ci (clamp-i64 idx 0 (fx- n 1))))
+      (clamp-i64 (fx* ci rh) 0 max-scroll)))
+
+  ;; Compute ceiling number of fixed-size chunks for total-items.
+  (def chunk-page-count ((total-items i64) (chunk-size i64)) -> i64
+    (let ((n (floor-i64 total-items 0))
+          (cs (floor-i64 chunk-size 1)))
+      (fx/ (fx+ n (fx- cs 1)) cs))))

@@ -1,0 +1,66 @@
+;;; tests/pit_goal_driver_test.aln -- Unit, boundary, and PIT tests for goal_driver.aln
+
+(import goal_driver :as gd)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Test goal initialization bounds and progress percentage formatting.
+(def- test-init-and-pct () -> bool !io
+  (let* ((g0 (gd/init-goal "g0" 0 -1 -10 0))
+         (g1 (gd/init-goal "g1" 10 3 5000 4)))
+    (and (assert-true (fx= (gd/goalstate-max-rounds g0) 1) "floor-max-rounds")
+         (assert-true (fx= (gd/goalstate-max-stalls g0) 1) "floor-max-stalls")
+         (assert-true (fx= (gd/goalstate-budget-micro-usd g0) 1) "floor-budget")
+         (assert-true (fx= (gd/goalstate-checks-required g0) 1) "floor-checks")
+         (assert-true (eq (gd/goalstate-status g0) 'running) "init-running")
+         (assert-true (fx= (gd/goal-progress-pct g1) 0) "pct-0")
+         (assert-true (equal (gd/format-goal-banner g1)
+                             "goal=g1 status=running round=0/10 checks=0/4 pct=0%") "banner-init"))))
+
+;; Test continue, checkpoint, completion, budget/stall/round halts, and terminal stability.
+(def- test-advance () -> bool !io
+  (let* ((g (gd/init-goal "build" 6 2 1000 4))
+         (r1 (gd/goal-advance-round g t -50 1))
+         (r2 (gd/goal-advance-round (cdr r1) t 100 2))
+         (r3 (gd/goal-advance-round (cdr r2) nil 100 2))
+         (r4 (gd/goal-advance-round (cdr r3) t 100 3))
+         (r5 (gd/goal-advance-round (cdr r4) t 100 3))
+         (r6 (gd/goal-advance-round (cdr r5) t 100 3))
+         (gb (gd/init-goal "bud" 5 5 500 2))
+         (rb (gd/goal-advance-round gb t 500 0))
+         (rb-again (gd/goal-advance-round (cdr rb) t 0 2))
+         (gs (gd/init-goal "stall" 5 2 1000 2))
+         (rs1 (gd/goal-advance-round gs nil 10 0))
+         (rs2 (gd/goal-advance-round (cdr rs1) nil 10 0))
+         (gc (gd/init-goal "done" 5 2 1000 3))
+         (rc (gd/goal-advance-round gc t 100 9))
+         (rc-neg (gd/goal-advance-round gc t 100 -5)))
+    (and (assert-true (eq (car r1) 'continue) "r1-continue")
+         (assert-true (fx= (gd/goalstate-spent-micro-usd (cdr r1)) 0) "neg-cost-clamped")
+         (assert-true (fx= (gd/goal-progress-pct (cdr r1)) 25) "pct-25")
+         (assert-true (fx= (gd/goalstate-stall-count (cdr r3)) 1) "r3-stall-1")
+         (assert-true (fx= (gd/goalstate-stall-count (cdr r4)) 0) "r4-stall-reset")
+         (assert-true (eq (car r5) 'checkpoint) "r5-checkpoint")
+         (assert-true (eq (car r6) 'halt-rounds) "r6-halt-rounds")
+         (assert-true (eq (gd/goalstate-status (cdr r6)) 'halted-rounds) "r6-status")
+         (assert-true (eq (car rb) 'halt-budget) "budget-halt-exact")
+         (assert-true (eq (gd/goalstate-status (cdr rb)) 'halted-budget) "budget-status")
+         (assert-true (eq (car rb-again) 'halted-budget) "terminal-stays-halted")
+         (assert-true (fx= (gd/goalstate-round (cdr rb-again)) 1) "terminal-no-advance")
+         (assert-true (eq (car rs1) 'continue) "stall-1-continue")
+         (assert-true (eq (car rs2) 'halt-stall) "stall-2-halt")
+         (assert-true (eq (gd/goalstate-status (cdr rs2)) 'halted-stall) "stall-status")
+         (assert-true (eq (car rc) 'complete) "complete-cap-checks")
+         (assert-true (fx= (gd/goalstate-checks-passed (cdr rc)) 3) "checks-capped")
+         (assert-true (fx= (gd/goal-progress-pct (cdr rc)) 100) "pct-100")
+         (assert-true (fx= (gd/goalstate-checks-passed (cdr rc-neg)) 0) "neg-checks-clamped")
+         (assert-true (fx= (gd/goal-progress-pct (gd/make-goalstate "o" 1 2 0 1 0 10 -1 4 'running)) 0) "pct-neg-clamp")
+         (assert-true (fx= (gd/goal-progress-pct (gd/make-goalstate "o" 1 2 0 1 0 10 9 4 'running)) 100) "pct-over-clamp"))))
+
+;; Run all goal_driver tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-init-and-pct) (test-advance))
+    (progn (print "[PASS] pit_goal_driver_test") 0)
+    (progn (print "[FAIL] pit_goal_driver_test") 1)))

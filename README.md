@@ -1,0 +1,102 @@
+# alien-harness-desktop
+
+Pure-Alien native desktop ADE (Agent Development Environment) and clean-room plugin suite built with `@aikitstudio/agul-desktop` Surface IR, AlienTouch (`AM_PROFILE_UI_V1`), native macOS Swift 6 / SwiftUI, and live `alien-harness --mode rpc`.
+
+## Architecture
+
+```text
+  Audited UX & Capability Contracts (392 packages, 0 copied assets)
+                   |
+                   v
+    +---------------------------------+
+    |  @aikitstudio/agul-desktop IR   |  agul/ade_spec.json (13 panes, 6 keybinds)
+    |  src/ade/ade_surface_ir.aln     |  --strict-types --caps none
+    +----------------+----------------+
+                     |
+       +-------------+-------------+--------------------+
+       |                           |                    |
+       v                           v                    v
++--------------+          +----------------+    +------------------------+
+| 6 Pure-Alien |          | AlienTouch UI  |    | Native macOS Swift 6   |
+| Leaf Plugins |          | AM_PROFILE_UI  |    | SwiftUI ADE Shell      |
+| src/plugins/ |          | ade_touch_ui   |    | macos/AlienHarnessADE  |
+| PIT >= 90%   |          | .ambc + Swift6 |    | + AlienHarnessADECore  |
++------+-------+          +-------+--------+    +-----------+------------+
+       |                          |                         |
+       +--------------------------+-------------------------+
+                                  |
+                                  v
+                  alien-harness --mode rpc (JSONL)
+```
+
+## Clean-Room Parity Summary
+
+| Audit Bucket | Count | Status in `alien-harness-desktop` |
+|---|---|---|
+| `alien-harness-builtin` | 30 | Delegated directly to `alien-harness --mode rpc` |
+| `pure-alien-leaf-candidate` | 6 | Re-implemented as 6 pure `--caps none` leaf modules (`PIT >= 90%`) |
+| `agul-desktop-surface` | 104 | Modeled cleanly as 13 AGUL ADE panes + native SwiftUI / AlienTouch shells |
+| `node-or-brand-skip` | 252 | Intentionally excluded (Node/Electron/brand assets) |
+
+## Verified Pure-Alien Leaf Plugins (`alien-pit >= 9000 bps`)
+
+All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --caps none`, `-O2` native compilation, `--gc-size 65536`, and `alien-pit` with **0 unviable mutants**:
+
+| Module | Contract Coverage | Score | Mutants | Killed | Timeout | Survived | Unviable |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `src/plugins/desktop_ir.aln` | Split solver, keybind conflict check, RPC router, pane formatter | **91.48%** | 47 | 43 | 0 | 4 | 0 |
+| `src/plugins/action_cards.aln` | Typed action cards, risk gating, approval state machine | **90.47%** | 21 | 19 | 0 | 2 | 0 |
+| `src/plugins/chunked_list.aln` | O(1) virtualized chunked viewport solver for 100K+ rows | **91.89%** | 37 | 34 | 0 | 3 | 0 |
+| `src/plugins/command_palette.aln` | Slash/mention/symbol triggers, mode gating, fuzzy top-K scorer | **90.32%** | 62 | 56 | 0 | 6 | 0 |
+| `src/plugins/goal_driver.aln` | Bounded autonomous `/goal` round, stall, budget & check gates | **92.30%** | 26 | 24 | 0 | 2 | 0 |
+| `src/plugins/plugin_registry.aln` | Slot registry, core lock, permission/agent presets, secret masking | **98.73%** | 79 | 77 | 1 | 1 | 0 |
+| **Weighted Total** | **6 / 6 leaf modules PASS** | **93.38%** | **272** | **253** | **1** | **18** | **0** |
+
+## Measured Footprint & Performance (macOS ARM64)
+
+| Artifact / Command | Size | Wall Latency | Peak RSS |
+|---|---:|---:|---:|
+| `build/ade_touch_ui.ambc` | 7,561 B | -- | -- |
+| `build/alien-harness-desktop` (`-O2 --acr`) | 503,288 B | -- | -- |
+| `macos/AlienHarnessADE/.build/release/AlienHarnessADE` | 2,516,352 B | -- | -- |
+| `alien-harness-desktop --check-spec` | -- | 5.6 ms | 2.53 MiB |
+| `alien-harness-desktop --rpc-smoke` (live RPC) | -- | 20.5 ms | 6.69 MiB |
+| `alien-harness-desktop --bench` (10,000 iters) | -- | 2.03 ms (0.20 us/iter) | -- |
+| `AlienHarnessADE --smoke-rpc` (live RPC + Touch store) | -- | 94.2 ms (81 ms internal) | 8.48 MiB |
+
+## Native macOS ADE Features
+
+- **3-Column Split Workspace**: Left sidebar (`Files`, `Sessions`, `Plugins` with core lock), Center pane (`Streaming Chat`, collapsible `Reasoning`, interactive `Action Cards`, prompt bar, plus live toggle to the **AlienTouch-generated `AlienHarnessADETouchRootView`**), Right inspector (`Diff`, `CodeGraph /graph`, `Goal` progress), Bottom drawer (`Team`, `Tools`, `Terminal`).
+- **Keyboard Shortcuts**: `Cmd+K` Command Palette, `Cmd+B` Toggle Sidebar, `Cmd+J` Toggle Bottom Drawer, `Cmd+Shift+G` Focus CodeGraph.
+- **Safety**: Fail-closed JSONL RPC parser, single-pass secret masking (`sk-`, `ghp_`, `AIza`, `AKIA`, `Bearer `), and high/critical risk approval modal sheet.
+
+## Quickstart
+
+```sh
+# 1. Regenerate AGUL Desktop Surface IR (requires @aikitstudio/agul-desktop dist)
+make agul-emit
+
+# 2. Format, typecheck (--caps none), run -O2 & GC-64K tests, and mutation tests
+make fmt-check check test pit
+
+# 3. Emit AlienTouch bytecode + Swift 6 codegen
+make touch-emit
+
+# 4. Build Pure-Alien CLI controller and run live RPC smoke & microbenchmark
+make e2e bench
+
+# 5. Build native macOS Swift 6 / SwiftUI app and verify live RPC
+make swift-build
+
+# 6. Run full clean-room, hygiene, IR, typecheck, PIT, and RSS verification gate
+make verify
+
+# 7. Launch the native macOS ADE window connected to alien-harness
+macos/AlienHarnessADE/.build/release/AlienHarnessADE \
+  --harness /path/to/alien-harness \
+  --workspace /path/to/your/repo
+```
+
+## License
+
+MIT -- see [LICENSE](LICENSE).

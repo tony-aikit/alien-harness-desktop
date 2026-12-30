@@ -1,0 +1,39 @@
+{
+  "source": "clean-room-contract-audit",
+  "totalPackagesAudited": 392,
+  "buckets": {
+    "node-or-brand-skip": 252,
+    "alien-harness-builtin": 30,
+    "pure-alien-leaf-candidate": 6,
+    "agul-desktop-surface": 104
+  },
+  "pureAlienLeafModules": [
+    {
+      "module": "desktop_ir",
+      "contract": "split-layout+keybinds+rpc-routing"
+    },
+    {
+      "module": "action_cards",
+      "contract": "dsh-action-cards+approval+user-questions"
+    },
+    {
+      "module": "chunked_list",
+      "contract": "dsh-chunked-list"
+    },
+    {
+      "module": "command_palette",
+      "contract": "dsh-commands+shortcuts+input-trigger"
+    },
+    {
+      "module": "goal_driver",
+      "contract": "dsh-command-goal+goal-round-driver+tool-goal"
+    },
+    {
+      "module": "plugin_registry",
+      "contract": "dsh-plugin-manager+slots+secret-mask+presets"
+    }
+  ],
+  "declaredDesktopPanes": 13,
+  "declaredKeybindings": 6,
+  "copiedAssets": 0
+}

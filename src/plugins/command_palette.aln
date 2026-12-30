@@ -1,0 +1,142 @@
+;;; src/plugins/command_palette.aln -- Clean-room slash/command palette registry and fuzzy scorer.
+;;; Pure-Alien (--strict-types --caps none) leaf module covering command triggers,
+;;; mode gating, ASCII case-insensitive fuzzy scoring, and bounded top-K filtering.
+
+(module command_palette
+  (export
+    PaletteCmd make-palettecmd palettecmd-id palettecmd-trigger palettecmd-title
+    palettecmd-category palettecmd-mode-req palettecmd-chord
+    default-ade-commands classify-input-trigger score-command
+    cmd-allowed-in-mode? filter-palette-commands)
+
+  ;; Registered ADE slash or command palette entry.
+  (struct PaletteCmd
+    (id str)
+    (trigger str)
+    (title str)
+    (category sym)
+    (mode-req sym)
+    (chord str))
+
+  ;; Built-in ADE command registry.
+  (def default-ade-commands () -> (list PaletteCmd)
+    (list
+      (make-palettecmd "plan" "/plan" "Switch to Plan Mode" 'mode 'any "")
+      (make-palettecmd "act" "/act" "Switch to Act Mode" 'mode 'any "")
+      (make-palettecmd "graph" "/graph" "Explore CodeGraph" 'code 'plan "Mod+Shift+G")
+      (make-palettecmd "goal" "/goal" "Start Bounded Goal Loop" 'agent 'any "")
+      (make-palettecmd "worktree" "/worktree" "Manage Git Worktrees" 'workspace 'any "")
+      (make-palettecmd "fleet" "/fleet" "Inspect Agent Team Fleet" 'agent 'any "")
+      (make-palettecmd "cost" "/cost" "Show Token & Cache Ledger" 'telemetry 'any "")
+      (make-palettecmd "compact" "/compact" "Compact Session Context" 'session 'any "")
+      (make-palettecmd "plugins" "/plugins" "Open Plugin Manager" 'ui 'any "")
+      (make-palettecmd "theme" "/theme" "Toggle Light/Dark Theme" 'ui 'any "")))
+
+  ;; Classify leading input trigger character ('slash, 'mention, 'symbol, or 'none).
+  (def classify-input-trigger ((input str)) -> sym
+    (if (fx= (len input) 0)
+      'none
+      (let ((b (byte input 0)))
+        (cond
+          ((fx= b 47) 'slash)
+          ((fx= b 64) 'mention)
+          ((fx= b 35) 'symbol)
+          (t 'none)))))
+
+  ;; Lowercase ASCII byte in [65..90].
+  (def- ascii-lower-byte ((b i64)) -> i64
+    (if (and (fx>= b 65) (fx<= b 90)) (fx+ b 32) b))
+
+  ;; Lowercase ASCII string via !strbuf.
+  (def- lower-loop ((s str) (i i64) (n i64) (sb !strbuf)) -> str
+    (if (fx>= i n)
+      (strbuf-to-str sb)
+      (lower-loop s (fx+ i 1) n (strbuf-push-byte! sb (ascii-lower-byte (byte s i))))))
+
+  ;; Lowercase ASCII string.
+  (def- to-lower ((s str)) -> str
+    (lower-loop s 0 (len s) (strbuf-new (len s))))
+
+  ;; Return true when needle matches haystack at offset off.
+  (def- match-at? ((hay str) (needle str) (off i64) (j i64) (nlen i64)) -> bool
+    (cond
+      ((fx>= j nlen) t)
+      ((not (fx= (byte hay (fx+ off j)) (byte needle j))) nil)
+      (t (match-at? hay needle off (fx+ j 1) nlen))))
+
+  ;; Return true when needle is a substring of haystack.
+  (def- contains-loop ((hay str) (needle str) (i i64) (max-off i64) (nlen i64)) -> bool
+    (cond
+      ((fx> i max-off) nil)
+      ((match-at? hay needle i 0 nlen) t)
+      (t (contains-loop hay needle (fx+ i 1) max-off nlen))))
+
+  ;; Return true when needle occurs anywhere inside hay.
+  (def- contains-str? ((hay str) (needle str)) -> bool
+    (let ((hlen (len hay)) (nlen (len needle)))
+      (if (fx< hlen nlen) nil (contains-loop hay needle 0 (fx- hlen nlen) nlen))))
+
+  ;; Return true when needle characters appear in order inside hay.
+  (def- subseq-loop ((hay str) (needle str) (hi i64) (ni i64) (hlen i64) (nlen i64)) -> bool
+    (cond
+      ((fx>= ni nlen) t)
+      ((fx>= hi hlen) nil)
+      ((fx= (byte hay hi) (byte needle ni))
+       (subseq-loop hay needle (fx+ hi 1) (fx+ ni 1) hlen nlen))
+      (t (subseq-loop hay needle (fx+ hi 1) ni hlen nlen))))
+
+  ;; Score a normalized query against a single normalized target string.
+  (def- score-text ((q str) (target str)) -> i64
+    (cond
+      ((equal q target) 100)
+      ((and (fx<= (len q) (len target)) (match-at? target q 0 0 (len q))) 80)
+      ((contains-str? target q) 50)
+      ((subseq-loop target q 0 0 (len target) (len q)) 25)
+      (t 0)))
+
+  ;; Return the larger of two integers.
+  (def- max-i64 ((a i64) (b i64)) -> i64
+    (if (fx> a b) a b))
+
+  ;; Score a query against a PaletteCmd using exact/prefix/substring/subsequence tiers.
+  (def score-command ((query str) (cmd PaletteCmd)) -> i64
+    (let ((q (to-lower query)))
+      (if (fx= (len q) 0)
+        10
+        (let* ((s1 (score-text q (to-lower (palettecmd-trigger cmd))))
+               (s2 (score-text q (to-lower (palettecmd-id cmd))))
+               (s3 (score-text q (to-lower (palettecmd-title cmd)))))
+          (max-i64 (max-i64 s1 s2) s3)))))
+
+  ;; Return true when command is available in cur-mode.
+  (def cmd-allowed-in-mode? ((cmd PaletteCmd) (cur-mode sym)) -> bool
+    (let ((req (palettecmd-mode-req cmd)))
+      (or (eq req 'any) (eq req cur-mode))))
+
+  ;; Insert scored pair (score . cmd) into descending-sorted list.
+  (def- insert-desc ((item (pair i64 PaletteCmd)) (acc (list (pair i64 PaletteCmd))))
+      -> (list (pair i64 PaletteCmd))
+    (cond
+      ((null acc) (list item))
+      ((fx>= (car item) (car (car acc))) (cons item acc))
+      (t (cons (car acc) (insert-desc item (cdr acc))))))
+
+  ;; Collect matching scored commands sorted descending.
+  (def- rank-cmds ((cmds (list PaletteCmd)) (query str) (cur-mode sym)
+                   (acc (list (pair i64 PaletteCmd)))) -> (list (pair i64 PaletteCmd))
+    (if (null cmds)
+      acc
+      (let* ((c (car cmds))
+             (sc (if (cmd-allowed-in-mode? c cur-mode) (score-command query c) 0)))
+        (rank-cmds (cdr cmds) query cur-mode (if (fx> sc 0) (insert-desc (cons sc c) acc) acc)))))
+
+  ;; Take up to limit commands from ranked pairs.
+  (def- take-cmds ((pairs (list (pair i64 PaletteCmd))) (limit i64)) -> (list PaletteCmd)
+    (if (or (null pairs) (fx<= limit 0))
+      nil
+      (cons (cdr (car pairs)) (take-cmds (cdr pairs) (fx- limit 1)))))
+
+  ;; Filter, score, sort descending, and cap palette commands to limit items.
+  (def filter-palette-commands ((cmds (list PaletteCmd)) (query str) (cur-mode sym) (limit i64))
+      -> (list PaletteCmd)
+    (take-cmds (rank-cmds cmds query cur-mode nil) limit)))

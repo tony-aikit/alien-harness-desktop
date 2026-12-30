@@ -1,0 +1,207 @@
+;;; src/ade/ade_cli.aln -- Pure-Alien native ADE controller CLI.
+;;; Integrates all 6 clean-room pure leaf plugins, the AGUL-generated DesktopAppSpec IR,
+;;; and live alien-harness --mode rpc verification over stdio JSONL.
+
+(import desktop_ir :as dir)
+(import action_cards :as ac)
+(import chunked_list :as cl)
+(import command_palette :as cp)
+(import goal_driver :as gd)
+(import plugin_registry :as pr)
+(import agul_desktop.alien_harness_desktop :as ir)
+(import json :as js)
+(import sh :as sh)
+
+;; Return true if byte b is ASCII whitespace (space, tab, CR, LF).
+(def- ws-byte? ((b i64)) -> bool
+  (or (fx= b 32) (fx= b 9) (fx= b 13) (fx= b 10)))
+
+;; Find first non-whitespace index from i.
+(def- trim-left-idx ((s str) (i i64) (n i64)) -> i64
+  (if (and (fx< i n) (ws-byte? (byte s i))) (trim-left-idx s (fx+ i 1) n) i))
+
+;; Find last non-whitespace exclusive index from end.
+(def- trim-right-idx ((s str) (lo i64) (hi i64)) -> i64
+  (if (and (fx> hi lo) (ws-byte? (byte s (fx- hi 1)))) (trim-right-idx s lo (fx- hi 1)) hi))
+
+;; Trim ASCII whitespace from both ends of s.
+(def- trim-ws ((s str)) -> str
+  (let* ((n (len s))
+         (lo (trim-left-idx s 0 n))
+         (hi (trim-right-idx s lo n)))
+    (if (fx>= lo hi) "" (sub s lo hi))))
+
+;; Split string s on LF (byte 10).
+(def- split-lines-loop ((s str) (i i64) (start i64) (n i64) (acc (list str))) -> (list str)
+  (cond
+    ((fx>= i n) (reverse (if (fx> i start) (cons (sub s start i) acc) acc)))
+    ((fx= (byte s i) 10) (split-lines-loop s (fx+ i 1) (fx+ i 1) n (cons (sub s start i) acc)))
+    (t (split-lines-loop s (fx+ i 1) start n acc))))
+
+;; Split string s into lines.
+(def- split-lines ((s str)) -> (list str)
+  (split-lines-loop s 0 0 (len s) nil))
+
+;; Read command-line arguments uniformly across native binaries and alien-run.
+(def- get-args () -> (list str) !io
+  (let ((sa (sys-argv)))
+    (if (null sa) (cli-args) (cdr sa))))
+
+;; Find the value following flag in args, or return fallback.
+(def- opt-val ((args (list str)) (flag str) (fallback str)) -> str
+  (cond
+    ((null args) fallback)
+    ((and (equal (car args) flag) (not (null (cdr args)))) (car (cdr args)))
+    (t (opt-val (cdr args) flag fallback))))
+
+;; Check whether a bare flag is present in args.
+(def- has-flag? ((args (list str)) (flag str)) -> bool
+  (cond
+    ((null args) nil)
+    ((equal (car args) flag) t)
+    (t (has-flag? (cdr args) flag))))
+
+;; Validate all declared AGUL panes have valid regions and titles.
+(def- check-panes-loop ((idx i64) (n i64)) -> bool
+  (if (fx>= idx n)
+    t
+    (let ((title (ir/pane-title-by-idx idx))
+          (reg (ir/pane-region-by-idx idx)))
+      (if (and (fx> (len title) 0) (fx>= reg 0) (fx<= reg 4))
+        (check-panes-loop (fx+ idx 1) n)
+        nil))))
+
+;; Verify AGUL Desktop IR, split layout math, chord uniqueness, and plugin registry.
+(def- cmd-check-spec () -> i64 !io
+  (let* ((pc (ir/pane-count))
+         (kc (ir/keybind-count))
+         (panes-ok (and (fx>= pc 10) (check-panes-loop 0 pc)))
+         (kb-ok (and (fx>= kc 6)
+                     (equal (ir/resolve-keybind-action "mod+k") "palette.toggle")
+                     (equal (ir/resolve-keybind-action "mod+shift+g") "pane.focus:codegraph")))
+         (split-a (dir/solve-split-2 (dir/make-splitspec 'h 2000 200 400) 0 0 1440 900))
+         (split-b (dir/solve-split-2 (dir/make-splitspec 'h 2000 200 400) 0 0 1024 640))
+         (layout-ok (and (fx>= (dir/panerect-w (car split-a)) 200)
+                         (fx>= (dir/panerect-w (cdr split-a)) 400)
+                         (fx>= (dir/panerect-w (car split-b)) 200)
+                         (fx>= (dir/panerect-w (cdr split-b)) 400)))
+         (chords (list (dir/make-keybind 'global "Mod+K" "palette.toggle")
+                       (dir/make-keybind 'global "Mod+B" "pane.toggle:files")
+                       (dir/make-keybind 'global "Mod+J" "drawer.toggle")
+                       (dir/make-keybind 'global "Mod+Shift+G" "pane.focus:codegraph")
+                       (dir/make-keybind 'modal "Mod+Enter" "approval.confirm")
+                       (dir/make-keybind 'modal "Escape" "modal.dismiss")))
+         (chords-ok (equal (dir/detect-chord-conflict chords) ""))
+         (plugins (pr/default-ade-plugins))
+         (core-lock-ok (not (car (pr/toggle-plugin plugins "chat" nil)))))
+    (if (and panes-ok kb-ok layout-ok chords-ok core-lock-ok)
+      (progn
+        (print (cat "[PASS] check-spec: title=\"" (ir/app-title)
+                    "\" target=" (ir/app-target)
+                    " panes=" (str pc)
+                    " keybinds=" (str kc)
+                    " plugins=" (str (len plugins))))
+        0)
+      (progn
+        (print-err "[FAIL] check-spec failed")
+        1))))
+
+;; Verify clean-room leaf plugin integration inside the live RPC smoke check.
+(def- verify-leaf-plugins () -> bool
+  (let* ((c0 (ac/make-pending-card "c1" "Run PIT" "bash" 'high 2))
+         (c1 (ac/card-transition c0 'approved 0))
+         (win (cl/compute-window 100000 32 64000 640 4))
+         (cmds (cp/filter-palette-commands (cp/default-ade-commands) "graph" 'plan 3))
+         (g0 (gd/init-goal "smoke" 5 2 10000 3))
+         (g1 (gd/goal-advance-round g0 t 250 3))
+         (masked (pr/mask-secrets "token=sk-1234567890 Bearer abcdefghij"))
+         (ev-ok (and (eq (dir/classify-rpc-event "message_update") 'chat-stream)
+                     (eq (dir/classify-rpc-event "approval_request") 'approval-modal)
+                     (eq (dir/classify-rpc-event "tool_execution_start") 'tool-activity)
+                     (eq (dir/classify-rpc-event "agent_settled") 'status-idle))))
+    (and (car c1)
+         (eq (ac/actioncard-status (cdr c1)) 'approved)
+         (fx= (cl/chunkwindow-total-height-px win) 3200000)
+         (fx= (len cmds) 1)
+         (eq (car g1) 'complete)
+         (equal masked "token=[REDACTED] Bearer [REDACTED]")
+         ev-ok)))
+
+;; Validate newline-delimited JSON RPC response output contains get_state and get_commands.
+(def- validate-rpc-output ((raw str)) -> bool
+  (let ((lines (split-lines raw)))
+    (and (check-rpc-lines lines nil nil) t)))
+
+;; Scan RPC output lines tracking state and commands responses via strict JSON parse.
+(def- check-rpc-lines ((lines (list str)) (got-state bool) (got-cmds bool)) -> bool
+  (if (null lines)
+    (and got-state got-cmds)
+    (let ((line (trim-ws (car lines))))
+      (if (fx= (len line) 0)
+        (check-rpc-lines (cdr lines) got-state got-cmds)
+        (let ((parsed (js/parse line)))
+          (if (not (car parsed))
+            nil
+            (let ((obj (cdr parsed)))
+              (if (not (mapp obj))
+                nil
+                (let ((cmd (get obj "command"))
+                      (ok (js/json-true-p (get obj "success"))))
+                  (cond
+                    ((and ok (equal cmd "get_state"))
+                     (check-rpc-lines (cdr lines) t got-cmds))
+                    ((and ok (equal cmd "get_commands"))
+                     (check-rpc-lines (cdr lines) got-state t))
+                    (t (check-rpc-lines (cdr lines) got-state got-cmds))))))))))))
+
+;; Spawn alien-harness --mode rpc and verify live JSONL handshake plus leaf plugins.
+(def- cmd-rpc-smoke ((args (list str))) -> i64 (!io !exec)
+  (let* ((harness (opt-val args "--harness" "alien-harness"))
+         (workspace (opt-val args "--workspace" "."))
+         (req "{\"id\":\"1\",\"type\":\"get_state\"}\n{\"id\":\"2\",\"type\":\"get_commands\"}\n")
+         (res (sh/exec-cmd (list harness "--mode" "rpc" "--no-session" "--workspace" workspace) req))
+         (rc (at res 0))
+         (out (at res 1))
+         (rpc-ok (and (fx= rc 0) (validate-rpc-output out)))
+         (leaf-ok (verify-leaf-plugins)))
+    (if (and rpc-ok leaf-ok)
+      (progn
+        (print (cat "[PASS] rpc-smoke: harness=" harness
+                    " bytes=" (str (len out))
+                    " leaf_plugins=6/6"))
+        0)
+      (progn
+        (print-err (cat "[FAIL] rpc-smoke: rc=" (str rc)
+                        " rpc_ok=" (if rpc-ok "true" "false")
+                        " leaf_ok=" (if leaf-ok "true" "false")))
+        1))))
+
+;; Benchmark pure-Alien split solves, 100K chunked viewport solves, palette scoring, and masking.
+(def- bench-loop ((i i64) (n i64) (acc i64)) -> i64
+  (if (fx>= i n)
+    acc
+    (let* ((sp (dir/solve-split-2 (dir/make-splitspec 'h 2200 200 320) 0 0 1440 900))
+           (cw (cl/compute-window 100000 32 (fx* (fx- i (fx* (fx/ i 2000) 2000)) 32) 720 4))
+           (sc (cp/score-command "gra" (car (cp/default-ade-commands))))
+           (ms (len (pr/mask-secrets "ok sk-1234567890 end"))))
+      (bench-loop (fx+ i 1) n (fx+ acc (fx+ (dir/panerect-w (car sp)) (fx+ (cl/chunkwindow-visible-count cw) (fx+ sc ms))))))))
+
+;; Run pure-Alien desktop kernel microbenchmark.
+(def- cmd-bench () -> i64 !io
+  (let* ((t0 (sys-time-ns))
+         (n 10000)
+         (acc (bench-loop 0 n 0))
+         (dt-us (fx/ (fx- (sys-time-ns) t0) 1000)))
+    (print (cat "[PASS] bench: iters=" (str n) " elapsed_us=" (str dt-us) " checksum=" (str acc)))
+    0))
+
+;; CLI entrypoint dispatching --check-spec, --rpc-smoke, and --bench.
+(def xa-cli-main () -> i64 (!io !exec)
+  (let ((args (get-args)))
+    (cond
+      ((has-flag? args "--check-spec") (cmd-check-spec))
+      ((has-flag? args "--rpc-smoke") (cmd-rpc-smoke args))
+      ((has-flag? args "--bench") (cmd-bench))
+      (t (progn
+           (print "Usage: alien-harness-desktop [--check-spec | --rpc-smoke [--harness PATH] [--workspace DIR] | --bench]")
+           0)))))

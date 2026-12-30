@@ -1,0 +1,9 @@
+build/
+.build/
+macos/AlienHarnessADE/.build/
+.DS_Store
+*.ambc
+*.o
+*.tmp
+*.log
+__pycache__/

@@ -1,0 +1,92 @@
+;;; src/plugins/goal_driver.aln -- Clean-room bounded autonomous goal round driver.
+;;; Pure-Alien (--strict-types --caps none) leaf module enforcing round, stall, budget,
+;;; and completion-check gates with terminal state safety.
+
+(module goal_driver
+  (export
+    GoalState make-goalstate goalstate-goal-id goalstate-round goalstate-max-rounds
+    goalstate-stall-count goalstate-max-stalls goalstate-spent-micro-usd
+    goalstate-budget-micro-usd goalstate-checks-passed goalstate-checks-required
+    goalstate-status
+    init-goal goal-advance-round goal-progress-pct format-goal-banner)
+
+  ;; Persistent state for a bounded autonomous /goal run.
+  (struct GoalState
+    (goal-id str)
+    (round i64)
+    (max-rounds i64)
+    (stall-count i64)
+    (max-stalls i64)
+    (spent-micro-usd i64)
+    (budget-micro-usd i64)
+    (checks-passed i64)
+    (checks-required i64)
+    (status sym))
+
+  ;; Clamp integer v below to inclusive minimum lo.
+  (def- floor-i64 ((v i64) (lo i64)) -> i64
+    (if (fx< v lo) lo v))
+
+  ;; Clamp integer v above to inclusive maximum hi.
+  (def- ceil-i64 ((v i64) (hi i64)) -> i64
+    (if (fx> v hi) hi v))
+
+  ;; Construct a running GoalState with safe minimum floors (>= 1) on every bound.
+  (def init-goal ((id str) (max-rounds i64) (max-stalls i64)
+                  (budget-micro-usd i64) (checks-required i64)) -> GoalState
+    (make-goalstate id 0
+                    (floor-i64 max-rounds 1)
+                    0
+                    (floor-i64 max-stalls 1)
+                    0
+                    (floor-i64 budget-micro-usd 1)
+                    0
+                    (floor-i64 checks-required 1)
+                    'running))
+
+  ;; Advance one goal round and return next directive paired with updated state.
+  (def goal-advance-round ((st GoalState) (made-progress bool) (round-cost i64) (passed-checks i64))
+      -> (pair sym GoalState)
+    (if (not (eq (goalstate-status st) 'running))
+      (cons (goalstate-status st) st)
+      (let* ((cost (floor-i64 round-cost 0))
+             (nr (fx+ (goalstate-round st) 1))
+             (ns (if made-progress 0 (fx+ (goalstate-stall-count st) 1)))
+             (spent (fx+ (goalstate-spent-micro-usd st) cost))
+             (passed (floor-i64 passed-checks 0))
+             (req (goalstate-checks-required st))
+             (capped-passed (ceil-i64 passed req))
+             (outcome
+               (cond
+                 ((fx>= capped-passed req) 'completed)
+                 ((fx>= spent (goalstate-budget-micro-usd st)) 'halted-budget)
+                 ((fx>= ns (goalstate-max-stalls st)) 'halted-stall)
+                 ((fx>= nr (goalstate-max-rounds st)) 'halted-rounds)
+                 (t 'running)))
+             (directive
+               (cond
+                 ((eq outcome 'completed) 'complete)
+                 ((eq outcome 'halted-budget) 'halt-budget)
+                 ((eq outcome 'halted-stall) 'halt-stall)
+                 ((eq outcome 'halted-rounds) 'halt-rounds)
+                 ((fx= (fx- nr (fx* (fx/ nr 5) 5)) 0) 'checkpoint)
+                 (t 'continue)))
+             (next-st (make-goalstate (goalstate-goal-id st) nr (goalstate-max-rounds st)
+                                      ns (goalstate-max-stalls st) spent
+                                      (goalstate-budget-micro-usd st) capped-passed req outcome)))
+        (cons directive next-st))))
+
+  ;; Compute integer completion percentage clamped to [0, 100].
+  (def goal-progress-pct ((st GoalState)) -> i64
+    (let* ((req (goalstate-checks-required st))
+           (passed (goalstate-checks-passed st))
+           (pct (fx/ (fx* passed 100) req)))
+      (ceil-i64 (floor-i64 pct 0) 100)))
+
+  ;; Format a concise single-line banner describing current goal progress.
+  (def format-goal-banner ((st GoalState)) -> str
+    (cat "goal=" (goalstate-goal-id st)
+         " status=" (str (goalstate-status st))
+         " round=" (str (goalstate-round st)) "/" (str (goalstate-max-rounds st))
+         " checks=" (str (goalstate-checks-passed st)) "/" (str (goalstate-checks-required st))
+         " pct=" (str (goal-progress-pct st)) "%")))
