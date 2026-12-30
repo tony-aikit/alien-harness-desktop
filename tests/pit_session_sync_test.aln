@@ -1,0 +1,115 @@
+;;; tests/pit_session_sync_test.aln -- Unit, boundary, and PIT tests for session_sync.aln
+
+(import session_sync :as ss)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Test distinct icon names and display labels across all 10 ADE/IDE sources.
+(def- test-icons-and-labels () -> bool !io
+  (and (assert-true (equal (ss/source-icon-name 'alien-harness) "cpu.fill") "icon-alien")
+       (assert-true (equal (ss/source-icon-name 'claude-code) "sparkles") "icon-claude")
+       (assert-true (equal (ss/source-icon-name 'antigravity) "atom") "icon-agy")
+       (assert-true (equal (ss/source-icon-name 'dsh) "waveform.path.ecg") "icon-dsh")
+       (assert-true (equal (ss/source-icon-name 'codex) "terminal.fill") "icon-codex")
+       (assert-true (equal (ss/source-icon-name 'cursor) "cursorarrow.rays") "icon-cursor")
+       (assert-true (equal (ss/source-icon-name 'vscode) "chevron.left.forwardslash.chevron.right") "icon-vscode")
+       (assert-true (equal (ss/source-icon-name 'opencode) "cube.transparent.fill") "icon-opencode")
+       (assert-true (equal (ss/source-icon-name 'zed) "bolt.fill") "icon-zed")
+       (assert-true (equal (ss/source-icon-name 'pi) "circle.hexagongrid.fill") "icon-pi")
+       (assert-true (equal (ss/source-icon-name 'other) "doc.text") "icon-fallback")
+       (assert-true (equal (ss/source-display-label 'claude-code) "Claude Code") "lbl-claude")
+       (assert-true (equal (ss/source-display-label 'antigravity) "Antigravity") "lbl-agy")
+       (assert-true (equal (ss/source-display-label 'other) "External") "lbl-fallback")))
+
+;; Test multi-criteria filtering including case-insensitive query, workspace, status, pinned, and time.
+(def- test-filters () -> bool !io
+  (let* ((s1 (ss/make-sessionmeta "id-1" "Refactor RPC Bridge" 'claude-code "workspace-alpha" "deepseek-flash" 'active t 5000 12))
+         (s2 (ss/make-sessionmeta "id-2" "Fix Layout Split" 'cursor "workspace-beta" "claude-sonnet-5" 'idle nil 3000 8))
+         (f-all (ss/make-sessionfilter 'all 'all nil "" "" 0))
+         (f-src (ss/make-sessionfilter 'cursor 'all nil "" "" 0))
+         (f-st (ss/make-sessionfilter 'all 'active nil "" "" 0))
+         (f-pin (ss/make-sessionfilter 'all 'all t "" "" 0))
+         (f-time (ss/make-sessionfilter 'all 'all nil "" "" 4000))
+         (f-q-model (ss/make-sessionfilter 'all 'all nil "FLASH" "" 0))
+         (f-q-id (ss/make-sessionfilter 'all 'all nil "ID-2" "" 0))
+         (f-q-title (ss/make-sessionfilter 'all 'all nil "SPLIT" "" 0))
+         (f-q-z (ss/make-sessionfilter 'all 'all nil "ZZZZZZZZZZZZZZZZZZZZZZ" "" 0))
+         (f-ws (ss/make-sessionfilter 'all 'all nil "" "BETA" 0))
+         (f-q-miss (ss/make-sessionfilter 'all 'all nil "nope" "" 0)))
+    (and (assert-true (ss/session-matches-filter? s1 f-all) "flt-all")
+         (assert-true (not (ss/session-matches-filter? s1 f-src)) "flt-src-miss")
+         (assert-true (ss/session-matches-filter? s2 f-src) "flt-src-hit")
+         (assert-true (ss/session-matches-filter? s1 f-st) "flt-status-hit")
+         (assert-true (not (ss/session-matches-filter? s2 f-st)) "flt-status-miss")
+         (assert-true (ss/session-matches-filter? s1 f-pin) "flt-pin-hit")
+         (assert-true (not (ss/session-matches-filter? s2 f-pin)) "flt-pin-miss")
+         (assert-true (ss/session-matches-filter? s1 f-time) "flt-time-hit")
+         (assert-true (not (ss/session-matches-filter? s2 f-time)) "flt-time-miss")
+         (assert-true (ss/session-matches-filter? s1 f-q-model) "flt-query-model-ci")
+         (assert-true (ss/session-matches-filter? s2 f-q-id) "flt-query-id-ci")
+         (assert-true (ss/session-matches-filter? s2 f-q-title) "flt-query-title-end")
+         (assert-true (not (ss/session-matches-filter? s1 f-q-z)) "flt-query-longer")
+         (assert-true (ss/session-matches-filter? s2 f-ws) "flt-ws-hit")
+         (assert-true (not (ss/session-matches-filter? s1 f-ws)) "flt-ws-miss")
+         (assert-true (not (ss/session-matches-filter? s1 f-q-miss)) "flt-query-miss")
+         (assert-true (ss/session-matches-filter?
+                        (ss/make-sessionmeta "a" "AZaz" 'dsh "ws" "m" 'idle nil 100 1)
+                        (ss/make-sessionfilter 'all 'all nil "azaz" "" 0)) "flt-az-bounds"))))
+
+;; Test strict last-active-ms descending order and tie-breakers (pinned, msg-count, id).
+(def- test-sorting-and-query () -> bool !io
+  (let* ((old (ss/make-sessionmeta "a" "Old" 'claude-code "ws" "m" 'active t 1000 99))
+         (new-unpin (ss/make-sessionmeta "b" "Newest" 'cursor "ws" "m" 'idle nil 9000 1))
+         (tie-pin (ss/make-sessionmeta "c" "TiePin" 'dsh "ws" "m" 'idle t 5000 2))
+         (tie-hi (ss/make-sessionmeta "d" "TieHi" 'codex "ws" "m" 'idle nil 5000 10))
+         (tie-lo1 (ss/make-sessionmeta "e1" "TieLo1" 'zed "ws" "m" 'idle nil 5000 4))
+         (tie-lo2 (ss/make-sessionmeta "e2" "TieLo2" 'zed "ws" "m" 'idle nil 5000 4))
+         (sorted (ss/sort-sessions-by-last-active (list old tie-lo2 tie-hi tie-pin new-unpin tie-lo1)))
+         (f-all (ss/make-sessionfilter 'all 'all nil "" "" 0))
+         (top2 (ss/query-sessions (list old new-unpin tie-pin) f-all 2)))
+    (and (assert-true (ss/session-newer-p new-unpin old) "last-active-beats-pin")
+         (assert-true (not (ss/session-newer-p old new-unpin)) "old-not-newer")
+         (assert-true (ss/session-newer-p tie-pin tie-hi) "tie-pin-beats-count")
+         (assert-true (not (ss/session-newer-p tie-hi tie-pin)) "tie-unpin-after-pin")
+         (assert-true (ss/session-newer-p tie-hi tie-lo1) "tie-count-desc")
+         (assert-true (not (ss/session-newer-p tie-lo1 tie-hi)) "tie-count-lo-after-hi")
+         (assert-true (ss/session-newer-p tie-lo1 tie-lo2) "tie-id-asc")
+         (assert-true (not (ss/session-newer-p tie-lo2 tie-lo1)) "tie-id-desc-false")
+         (assert-true (not (ss/session-newer-p tie-lo1 tie-lo1)) "tie-self-false")
+         (assert-true (ss/session-newer-p
+                        (ss/make-sessionmeta "a" "x" 'pi "ws" "m" 'idle nil 10 1)
+                        (ss/make-sessionmeta "ab" "x" 'pi "ws" "m" 'idle nil 10 1)) "tie-id-prefix")
+         (assert-true (not (ss/session-newer-p
+                             (ss/make-sessionmeta "ab" "x" 'pi "ws" "m" 'idle nil 10 1)
+                             (ss/make-sessionmeta "a" "x" 'pi "ws" "m" 'idle nil 10 1))) "tie-id-prefix-rev")
+         (assert-true (equal (ss/sessionmeta-id (car sorted)) "b") "sorted-1-newest")
+         (assert-true (equal (ss/sessionmeta-id (car (cdr sorted))) "c") "sorted-2-tie-pin")
+         (assert-true (fx= (len top2) 2) "query-limit-2")
+         (assert-true (fx= (len (ss/query-sessions (list old new-unpin) f-all 0)) 0) "query-limit-0"))))
+
+;; Test sync progress clamping and dedup-upsert keeping newer last-active-ms.
+(def- test-progress-and-dedup () -> bool !io
+  (let* ((a-old (ss/make-sessionmeta "s1" "OldTitle" 'dsh "ws" "m" 'idle nil 100 1))
+         (a-new (ss/make-sessionmeta "s1" "NewTitle" 'dsh "ws" "m" 'active t 900 5))
+         (b (ss/make-sessionmeta "s2" "Other" 'claude-code "ws" "m" 'idle nil 500 2))
+         (u1 (ss/dedup-upsert-session (list b a-old) a-new))
+         (u2 (ss/dedup-upsert-session u1 a-old))
+         (u3 (ss/dedup-upsert-session nil b))
+         (u4 (ss/dedup-upsert-session (list b) (ss/make-sessionmeta "s2" "SameSrcDiff" 'cursor "ws" "m" 'idle nil 600 1))))
+    (and (assert-true (fx= (ss/sync-progress-pct 5 0) 0) "pct-zero-total")
+         (assert-true (fx= (ss/sync-progress-pct -3 10) 0) "pct-neg-done")
+         (assert-true (fx= (ss/sync-progress-pct 5 10) 50) "pct-50")
+         (assert-true (fx= (ss/sync-progress-pct 15 10) 100) "pct-clamp-100")
+         (assert-true (fx= (len u1) 2) "dedup-len-2")
+         (assert-true (equal (ss/sessionmeta-title (car u1)) "NewTitle") "dedup-keeps-newer-first")
+         (assert-true (equal (ss/sessionmeta-title (car u2)) "NewTitle") "dedup-ignores-older")
+         (assert-true (fx= (len u3) 1) "dedup-insert-empty")
+         (assert-true (fx= (len u4) 2) "dedup-diff-source-keeps-both"))))
+
+;; Run all session_sync tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-icons-and-labels) (test-filters) (test-sorting-and-query) (test-progress-and-dedup))
+    (progn (print "[PASS] pit_session_sync_test") 0)
+    (progn (print "[FAIL] pit_session_sync_test") 1)))

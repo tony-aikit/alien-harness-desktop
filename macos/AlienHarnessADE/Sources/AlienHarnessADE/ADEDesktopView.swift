@@ -9,8 +9,9 @@ public final class ADEViewModel {
   public var showBottomDrawer = true
   public var showPalette = false
   public var showModelsSheet = false
+  public var showImportSheet = false
   public var showTouchCanvas = false
-  public var sidebarTab = "Files"
+  public var sidebarTab = "Sessions"
   public var rightTab = "CodeGraph"
   public var bottomTab = "Team"
   public var draftPrompt = ""
@@ -30,11 +31,13 @@ public struct ADEDesktopView: View {
   @Bindable var client: HarnessRpcClient
   @Bindable var vm: ADEViewModel
   @Bindable var catalog: ModelCatalogStore
+  @Bindable var sessionStore: SessionStore
 
-  public init(client: HarnessRpcClient, vm: ADEViewModel, catalog: ModelCatalogStore) {
+  public init(client: HarnessRpcClient, vm: ADEViewModel, catalog: ModelCatalogStore, sessionStore: SessionStore) {
     self.client = client
     self.vm = vm
     self.catalog = catalog
+    self.sessionStore = sessionStore
   }
 
   public var body: some View {
@@ -64,6 +67,7 @@ public struct ADEDesktopView: View {
     }
     .sheet(isPresented: $vm.showPalette) { commandPaletteSheet }
     .sheet(isPresented: $vm.showModelsSheet) { modelsSettingsSheet }
+    .sheet(isPresented: $vm.showImportSheet) { sessionImportSheet }
     .sheet(item: Binding(
       get: { client.pendingApproval },
       set: { client.pendingApproval = $0 }
@@ -96,6 +100,19 @@ public struct ADEDesktopView: View {
       .pickerStyle(.segmented)
       .frame(width: 280)
       Spacer()
+      Button {
+        vm.showImportSheet = true
+      } label: {
+        if sessionStore.isSyncing {
+          HStack(spacing: 4) {
+            ProgressView().controlSize(.mini)
+            Text("Sync \(Int(sessionStore.syncProgress * 100))%")
+          }
+        } else {
+          Label("Import (\(sessionStore.sessions.count))", systemImage: "arrow.triangle.2.circlepath.circle")
+        }
+      }
+      .buttonStyle(.bordered)
       Button {
         let pid = catalog.config.provider
         catalog.selectedProviderId = pid
@@ -131,51 +148,257 @@ public struct ADEDesktopView: View {
   private var leftSidebar: some View {
     VStack(spacing: 0) {
       Picker("", selection: $vm.sidebarTab) {
-        Text("Files").tag("Files")
         Text("Sessions").tag("Sessions")
+        Text("Files").tag("Files")
         Text("Plugins").tag("Plugins")
       }
       .pickerStyle(.segmented)
       .padding(8)
       Divider()
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 6) {
-          if vm.sidebarTab == "Files" {
-            ForEach(client.workspaceFiles, id: \.self) { file in
-              Label(file, systemImage: "doc.text")
-                .font(.system(.caption, design: .monospaced))
-                .lineLimit(1)
-            }
-          } else if vm.sidebarTab == "Sessions" {
-            VStack(alignment: .leading, spacing: 8) {
-              Text("Active Session").font(.caption.bold()).foregroundStyle(.secondary)
-              Text(client.sessionId).font(.system(.caption, design: .monospaced))
-              Text("Preset: \(client.agentPreset)").font(.caption)
-              Text("Permissions: \(client.permissionPreset)").font(.caption)
-            }
-          } else {
-            ForEach(client.plugins) { plugin in
-              HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(plugin.title).font(.caption.bold())
-                  Text("\(plugin.slot) | \(plugin.tier)\(plugin.core ? " | core" : "")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("", isOn: Binding(
-                  get: { plugin.enabled },
-                  set: { _ in client.togglePlugin(id: plugin.id) }
-                ))
-                .labelsHidden()
-                .disabled(plugin.core && plugin.enabled)
-                .controlSize(.mini)
+      if vm.sidebarTab == "Sessions" {
+        sessionsSidebarPane
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 6) {
+            if vm.sidebarTab == "Files" {
+              ForEach(client.workspaceFiles, id: \.self) { file in
+                Label(file, systemImage: "doc.text")
+                  .font(.system(.caption, design: .monospaced))
+                  .lineLimit(1)
               }
-              .padding(.vertical, 2)
+            } else {
+              ForEach(client.plugins) { plugin in
+                HStack {
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(plugin.title).font(.caption.bold())
+                    Text("\(plugin.slot) | \(plugin.tier)\(plugin.core ? " | core" : "")")
+                      .font(.caption2)
+                      .foregroundStyle(.secondary)
+                  }
+                  Spacer()
+                  Toggle("", isOn: Binding(
+                    get: { plugin.enabled },
+                    set: { _ in client.togglePlugin(id: plugin.id) }
+                  ))
+                  .labelsHidden()
+                  .disabled(plugin.core && plugin.enabled)
+                  .controlSize(.mini)
+                }
+                .padding(.vertical, 2)
+              }
+            }
+          }
+          .padding(10)
+        }
+      }
+    }
+  }
+
+  private var sessionsSidebarPane: some View {
+    let counts = sessionStore.countBySource
+    let items = sessionStore.filteredSessions
+    return VStack(spacing: 6) {
+      // Live sync status & sort indicator
+      HStack(spacing: 6) {
+        if sessionStore.isSyncing {
+          ProgressView(value: sessionStore.syncProgress)
+            .controlSize(.small)
+          Text("\(Int(sessionStore.syncProgress * 100))%")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        } else {
+          Text("Last Active ↓ · \(items.count)/\(sessionStore.sessions.count)")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        Spacer()
+        Button {
+          Task { await sessionStore.syncAllSources() }
+        } label: {
+          Image(systemName: "arrow.clockwise")
+        }
+        .buttonStyle(.borderless)
+        .disabled(sessionStore.isSyncing)
+        .help("Sync sessions from all ADE/IDE sources")
+      }
+      .padding(.horizontal, 8)
+      .padding(.top, 6)
+
+      // Search input
+      TextField("Filter title, workspace, model...", text: $sessionStore.searchQuery)
+        .textFieldStyle(.roundedBorder)
+        .controlSize(.small)
+        .padding(.horizontal, 8)
+
+      // Horizontal source icon filter chips
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 4) {
+          Button {
+            sessionStore.selectedSource = nil
+          } label: {
+            Text("All \(sessionStore.sessions.count)")
+              .font(.caption2.bold())
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3)
+              .background(sessionStore.selectedSource == nil ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
+              .clipShape(Capsule())
+          }
+          .buttonStyle(.plain)
+
+          ForEach(SessionSourceKind.allCases) { src in
+            let cnt = counts[src] ?? 0
+            if cnt > 0 || sessionStore.selectedSource == src {
+              Button {
+                sessionStore.selectedSource = (sessionStore.selectedSource == src) ? nil : src
+              } label: {
+                HStack(spacing: 3) {
+                  Image(systemName: src.sfSymbol)
+                    .font(.caption2)
+                    .foregroundStyle(src.accentColor)
+                  Text("\(src.shortBadge) \(cnt)")
+                    .font(.caption2)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(sessionStore.selectedSource == src ? src.accentColor.opacity(0.25) : Color.secondary.opacity(0.10))
+                .clipShape(Capsule())
+              }
+              .buttonStyle(.plain)
+              .help(src.displayName)
             }
           }
         }
-        .padding(10)
+        .padding(.horizontal, 8)
+      }
+
+      // Secondary criteria row: Time Range, Status, Workspace, Pinned, Reset
+      VStack(spacing: 4) {
+        HStack(spacing: 4) {
+          Picker("Time", selection: $sessionStore.timeRange) {
+            ForEach(SessionTimeRange.allCases) { tr in
+              Text(tr.rawValue).tag(tr)
+            }
+          }
+          .labelsHidden()
+          .controlSize(.mini)
+
+          Picker("Status", selection: $sessionStore.selectedStatus) {
+            Text("All").tag("all")
+            Text("Active").tag("active")
+            Text("Idle").tag("idle")
+            Text("Archived").tag("archived")
+          }
+          .labelsHidden()
+          .controlSize(.mini)
+
+          Toggle("Pin", isOn: $sessionStore.pinnedOnly)
+            .toggleStyle(.button)
+            .controlSize(.mini)
+
+          if sessionStore.hasActiveFilters {
+            Button("Reset") { sessionStore.clearFilters() }
+              .buttonStyle(.borderless)
+              .font(.caption2)
+          }
+        }
+        if !sessionStore.availableWorkspaces.isEmpty {
+          Picker("Workspace", selection: $sessionStore.selectedWorkspace) {
+            Text("All workspaces").tag("")
+            ForEach(sessionStore.availableWorkspaces, id: \.self) { ws in
+              Text(ws).tag(ws)
+            }
+          }
+          .labelsHidden()
+          .controlSize(.mini)
+        }
+      }
+      .padding(.horizontal, 8)
+
+      Divider()
+
+      // Sessions list sorted strictly by lastActive descending
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 4) {
+          if items.isEmpty {
+            Text(sessionStore.isSyncing ? "Scanning local ADE/IDE stores..." : "No matching sessions")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .padding(12)
+          } else {
+            ForEach(items, id: \.uniqueKey) { sess in
+              sessionRowView(sess)
+            }
+          }
+        }
+        .padding(6)
+      }
+    }
+  }
+
+  private func sessionRowView(_ sess: ImportedSession) -> some View {
+    let selected = (sessionStore.selectedSessionId == sess.uniqueKey)
+    return HStack(alignment: .top, spacing: 8) {
+      // Distinct per-source colored icon badge
+      ZStack {
+        RoundedRectangle(cornerRadius: 6)
+          .fill(sess.source.accentColor.opacity(0.18))
+          .frame(width: 24, height: 24)
+        Image(systemName: sess.source.sfSymbol)
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(sess.source.accentColor)
+      }
+      .help(sess.source.displayName)
+
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 4) {
+          Text(sess.title)
+            .font(.caption.bold())
+            .lineLimit(1)
+          Spacer()
+          Text(sess.relativeLastActive())
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        HStack(spacing: 4) {
+          Text(sess.source.shortBadge)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(sess.source.accentColor)
+          Text("· \(sess.workspace)")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          Spacer()
+          Text("\(sess.messageCount)m")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+          Button {
+            sessionStore.togglePin(uniqueKey: sess.uniqueKey)
+          } label: {
+            Image(systemName: sess.pinned ? "star.fill" : "star")
+              .font(.system(size: 9))
+              .foregroundStyle(sess.pinned ? .yellow : .secondary)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+    }
+    .padding(6)
+    .background(selected ? sess.source.accentColor.opacity(0.14) : Color.secondary.opacity(0.05))
+    .clipShape(RoundedRectangle(cornerRadius: 7))
+    .overlay(
+      RoundedRectangle(cornerRadius: 7)
+        .stroke(selected ? sess.source.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+    )
+    .contentShape(Rectangle())
+    .onTapGesture {
+      sessionStore.selectedSessionId = sess.uniqueKey
+      if !client.messages.contains(where: { $0.content.contains("[\(sess.source.shortBadge)] \(sess.title)") }) {
+        client.messages.append(
+          ADEChatMessage(
+            role: "system",
+            content: "Imported [\(sess.source.shortBadge)] \(sess.title) (workspace: \(sess.workspace), last active: \(sess.relativeLastActive()), \(sess.messageCount) msgs)."
+          )
+        )
       }
     }
   }
@@ -565,6 +788,94 @@ public struct ADEDesktopView: View {
       .padding(12)
     }
     .frame(width: 780, height: 540)
+  }
+
+  private var sessionImportSheet: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Label("ADE & IDE Session Import / Sync", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+          .font(.headline)
+        Spacer()
+        Text("\(sessionStore.sessions.count) sessions synced")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .padding(14)
+      Divider()
+
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text(sessionStore.isSyncing ? "Syncing \(sessionStore.currentSyncSource)..." : "Ready · sorted by Last Active ↓")
+            .font(.caption.bold())
+          Spacer()
+          Text("\(Int(sessionStore.syncProgress * 100))%")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        ProgressView(value: sessionStore.syncProgress)
+      }
+      .padding(14)
+
+      Divider()
+
+      List(sessionStore.sourceProgress) { sp in
+        HStack(spacing: 10) {
+          ZStack {
+            RoundedRectangle(cornerRadius: 6)
+              .fill(sp.source.accentColor.opacity(0.18))
+              .frame(width: 28, height: 28)
+            Image(systemName: sp.source.sfSymbol)
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(sp.source.accentColor)
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            Text(sp.source.displayName).font(.callout.bold())
+            Text(sp.sourcePath)
+              .font(.system(.caption2, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+          Spacer()
+          switch sp.state {
+          case .pending:
+            Text("Pending").font(.caption2).foregroundStyle(.secondary)
+          case .scanning:
+            HStack(spacing: 4) {
+              ProgressView().controlSize(.mini)
+              Text("Scanning").font(.caption2)
+            }
+          case .imported:
+            Text("Imported \(sp.importedCount) · \(sp.elapsedMs)ms")
+              .font(.caption2.bold())
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Color.green.opacity(0.18))
+              .clipShape(Capsule())
+          case .empty:
+            Text("0 found").font(.caption2).foregroundStyle(.secondary)
+          case .error:
+            Text("Error").font(.caption2).foregroundStyle(.red)
+          }
+        }
+        .padding(.vertical, 2)
+      }
+
+      Divider()
+      HStack {
+        Text("Read-only scan · secrets automatically masked")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Done") { vm.showImportSheet = false }
+        Button("Sync All Sources") {
+          Task { await sessionStore.syncAllSources() }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(sessionStore.isSyncing)
+      }
+      .padding(12)
+    }
+    .frame(width: 680, height: 500)
   }
 
   private func approvalSheet(card: ADEActionCard) -> some View {

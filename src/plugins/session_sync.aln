@@ -1,0 +1,191 @@
+;;; src/plugins/session_sync.aln -- Pure-Alien multi-ADE/IDE session sync, source icons,
+;;; multi-criteria filtering, deduplication, and strict last-active-first ordering.
+;;; Verifies cleanly with --strict-types --caps none.
+
+(module session_sync
+  (export
+    SessionMeta make-sessionmeta sessionmeta-id sessionmeta-title sessionmeta-source
+    sessionmeta-workspace sessionmeta-model sessionmeta-status sessionmeta-pinned
+    sessionmeta-last-active-ms sessionmeta-msg-count
+    SessionFilter make-sessionfilter sessionfilter-source sessionfilter-status
+    sessionfilter-pinned-only sessionfilter-query sessionfilter-workspace-q
+    sessionfilter-min-active-ms
+    source-icon-name source-display-label session-matches-filter?
+    session-newer-p sort-sessions-by-last-active query-sessions
+    sync-progress-pct dedup-upsert-session)
+
+  ;; Normalized metadata for a session imported from any local ADE/IDE.
+  (struct SessionMeta
+    (id str)
+    (title str)
+    (source sym)
+    (workspace str)
+    (model str)
+    (status sym)
+    (pinned bool)
+    (last-active-ms i64)
+    (msg-count i64))
+
+  ;; Multi-criteria session filter state.
+  (struct SessionFilter
+    (source sym)
+    (status sym)
+    (pinned-only bool)
+    (query str)
+    (workspace-q str)
+    (min-active-ms i64))
+
+  ;; Return distinct SF Symbol icon name for each ADE/IDE source.
+  (def source-icon-name ((src sym)) -> str
+    (cond
+      ((eq src 'alien-harness) "cpu.fill")
+      ((eq src 'claude-code) "sparkles")
+      ((eq src 'antigravity) "atom")
+      ((eq src 'dsh) "waveform.path.ecg")
+      ((eq src 'codex) "terminal.fill")
+      ((eq src 'cursor) "cursorarrow.rays")
+      ((eq src 'vscode) "chevron.left.forwardslash.chevron.right")
+      ((eq src 'opencode) "cube.transparent.fill")
+      ((eq src 'zed) "bolt.fill")
+      ((eq src 'pi) "circle.hexagongrid.fill")
+      (t "doc.text")))
+
+  ;; Return human-readable display label for each ADE/IDE source.
+  (def source-display-label ((src sym)) -> str
+    (cond
+      ((eq src 'alien-harness) "Alien Harness")
+      ((eq src 'claude-code) "Claude Code")
+      ((eq src 'antigravity) "Antigravity")
+      ((eq src 'dsh) "DSH")
+      ((eq src 'codex) "Codex")
+      ((eq src 'cursor) "Cursor")
+      ((eq src 'vscode) "VS Code")
+      ((eq src 'opencode) "OpenCode")
+      ((eq src 'zed) "Zed")
+      ((eq src 'pi) "Pi")
+      (t "External")))
+
+  ;; Lowercase ASCII byte in [65..90].
+  (def- lower-byte ((b i64)) -> i64
+    (if (and (fx>= b 65) (fx<= b 90)) (fx+ b 32) b))
+
+  ;; Check whether lowercase needle matches hay at offset off.
+  (def- match-at-ci? ((hay str) (needle str) (off i64) (j i64) (nlen i64)) -> bool
+    (cond
+      ((fx>= j nlen) t)
+      ((not (fx= (lower-byte (byte hay (fx+ off j))) (lower-byte (byte needle j)))) nil)
+      (t (match-at-ci? hay needle off (fx+ j 1) nlen))))
+
+  ;; Search for case-insensitive substring needle inside hay.
+  (def- contains-ci-loop? ((hay str) (needle str) (i i64) (max-off i64) (nlen i64)) -> bool
+    (cond
+      ((fx> i max-off) nil)
+      ((match-at-ci? hay needle i 0 nlen) t)
+      (t (contains-ci-loop? hay needle (fx+ i 1) max-off nlen))))
+
+  ;; Return true when needle is empty or occurs case-insensitively inside hay.
+  (def- contains-ci? ((hay str) (needle str)) -> bool
+    (let ((nlen (len needle))
+          (hlen (len hay)))
+      (cond
+        ((fx= nlen 0) t)
+        ((fx< hlen nlen) nil)
+        (t (contains-ci-loop? hay needle 0 (fx- hlen nlen) nlen)))))
+
+  ;; Return true when session s satisfies every active criterion in filter f.
+  (def session-matches-filter? ((s SessionMeta) (f SessionFilter)) -> bool
+    (let ((src (sessionfilter-source f))
+          (st (sessionfilter-status f))
+          (q (sessionfilter-query f))
+          (wq (sessionfilter-workspace-q f)))
+      (and (or (eq src 'all) (eq (sessionmeta-source s) src))
+           (or (eq st 'all) (eq (sessionmeta-status s) st))
+           (or (not (sessionfilter-pinned-only f)) (sessionmeta-pinned s))
+           (fx>= (sessionmeta-last-active-ms s) (sessionfilter-min-active-ms f))
+           (or (contains-ci? (sessionmeta-title s) q)
+               (contains-ci? (sessionmeta-id s) q)
+               (contains-ci? (sessionmeta-model s) q))
+           (contains-ci? (sessionmeta-workspace s) wq))))
+
+  ;; Lexicographic byte comparison a < b.
+  (def- str-lt-loop ((a str) (b str) (i i64) (na i64) (nb i64)) -> bool
+    (cond
+      ((fx>= i na) (fx< na nb))
+      ((fx>= i nb) nil)
+      ((fx< (byte a i) (byte b i)) t)
+      ((fx> (byte a i) (byte b i)) nil)
+      (t (str-lt-loop a b (fx+ i 1) na nb))))
+
+  ;; Ordering predicate: ALWAYS prioritize last-active-ms descending, then pinned, msg-count desc, id asc.
+  (def session-newer-p ((a SessionMeta) (b SessionMeta)) -> bool
+    (let ((ta (sessionmeta-last-active-ms a))
+          (tb (sessionmeta-last-active-ms b)))
+      (cond
+        ((fx> ta tb) t)
+        ((fx< ta tb) nil)
+        ((and (sessionmeta-pinned a) (not (sessionmeta-pinned b))) t)
+        ((and (not (sessionmeta-pinned a)) (sessionmeta-pinned b)) nil)
+        ((fx> (sessionmeta-msg-count a) (sessionmeta-msg-count b)) t)
+        ((fx< (sessionmeta-msg-count a) (sessionmeta-msg-count b)) nil)
+        (t (str-lt-loop (sessionmeta-id a) (sessionmeta-id b) 0
+                        (len (sessionmeta-id a)) (len (sessionmeta-id b)))))))
+
+  ;; Insert item into list already sorted descending by session-newer-p.
+  (def- insert-sorted ((item SessionMeta) (xs (list SessionMeta))) -> (list SessionMeta)
+    (cond
+      ((null xs) (list item))
+      ((session-newer-p item (car xs)) (cons item xs))
+      (t (cons (car xs) (insert-sorted item (cdr xs))))))
+
+  ;; Sort session list strictly prioritizing last-active-ms descending.
+  (def sort-sessions-by-last-active ((xs (list SessionMeta))) -> (list SessionMeta)
+    (if (null xs)
+      nil
+      (insert-sorted (car xs) (sort-sessions-by-last-active (cdr xs)))))
+
+  ;; Take up to limit sessions from xs.
+  (def- take-sessions ((xs (list SessionMeta)) (limit i64)) -> (list SessionMeta)
+    (if (or (null xs) (fx<= limit 0))
+      nil
+      (cons (car xs) (take-sessions (cdr xs) (fx- limit 1)))))
+
+  ;; Filter sessions matching f, sorted strictly by last-active-ms desc.
+  (def- filter-sessions-acc ((xs (list SessionMeta)) (f SessionFilter)) -> (list SessionMeta)
+    (cond
+      ((null xs) nil)
+      ((session-matches-filter? (car xs) f)
+       (cons (car xs) (filter-sessions-acc (cdr xs) f)))
+      (t (filter-sessions-acc (cdr xs) f))))
+
+  ;; Filter, sort by last-active-ms descending, and cap at limit items.
+  (def query-sessions ((xs (list SessionMeta)) (f SessionFilter) (limit i64)) -> (list SessionMeta)
+    (take-sessions (sort-sessions-by-last-active (filter-sessions-acc xs f)) limit))
+
+  ;; Compute integer sync progress percentage clamped to [0, 100].
+  (def sync-progress-pct ((done i64) (total i64)) -> i64
+    (if (fx<= total 0)
+      0
+      (let* ((d (if (fx< done 0) 0 done))
+             (pct (fx/ (fx* d 100) total)))
+        (if (fx> pct 100) 100 pct))))
+
+  ;; Return true when two SessionMeta entries share the same (source, id) identity.
+  (def- same-session? ((a SessionMeta) (b SessionMeta)) -> bool
+    (and (eq (sessionmeta-source a) (sessionmeta-source b))
+         (equal (sessionmeta-id a) (sessionmeta-id b))))
+
+  ;; Upsert item keeping the newer last-active-ms on collision.
+  (def- upsert-loop ((xs (list SessionMeta)) (item SessionMeta) (found bool)) -> (list SessionMeta)
+    (if (null xs)
+      (if found nil (list item))
+      (let ((head (car xs)))
+        (if (same-session? head item)
+          (cons (if (fx>= (sessionmeta-last-active-ms item) (sessionmeta-last-active-ms head))
+                  item
+                  head)
+                (upsert-loop (cdr xs) item t))
+          (cons head (upsert-loop (cdr xs) item found))))))
+
+  ;; Deduplicate-upsert item by (source, id), keeping newer last-active-ms and sorted order.
+  (def dedup-upsert-session ((xs (list SessionMeta)) (item SessionMeta)) -> (list SessionMeta)
+    (sort-sessions-by-last-active (upsert-loop xs item nil))))

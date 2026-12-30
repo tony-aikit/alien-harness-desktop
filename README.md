@@ -51,7 +51,8 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 | `src/plugins/goal_driver.aln` | Bounded autonomous `/goal` round, stall, budget & check gates | **92.30%** | 26 | 24 | 0 | 2 | 0 |
 | `src/plugins/plugin_registry.aln` | Slot registry, core lock, permission/agent presets, secret masking | **98.73%** | 79 | 77 | 1 | 1 | 0 |
 | `src/plugins/model_registry.aln` | `models.dev`-aligned providers/models, URL validation, `deepseek-flash` default | **93.33%** | 60 | 56 | 0 | 4 | 0 |
-| **Weighted Total** | **7 / 7 leaf modules PASS** | **93.37%** | **332** | **309** | **1** | **22** | **0** |
+| `src/plugins/session_sync.aln` | 10-source icons, multi-criteria filters, dedup upsert, strict `last-active-ms` sort | **95.34%** | 86 | 82 | 0 | 4 | 0 |
+| **Weighted Total** | **8 / 8 leaf modules PASS** | **93.78%** | **418** | **391** | **1** | **26** | **0** |
 
 ## Measured Footprint & Performance (macOS ARM64)
 
@@ -67,6 +68,7 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 
 ## Native macOS ADE Features
 
+- **Multi-ADE/IDE Session Import & Live Sync**: Read-only auto-scan across 10 sources with live per-source progress bar, distinct colored SF Symbol source icon badges, secret masking, multi-criteria filters (search, source chips, time range `1h/24h/7d/30d`, status, workspace, pinned), and strict **Last Active ↓** ordering (`Alien Harness`, `Claude Code`, `Antigravity`, `DSH`, `Codex`, `Cursor`, `VS Code`, `OpenCode`, `Zed`, `Pi`).
 - **Providers & Models (`models.dev` standard)**: Syncs from `https://models.dev/api.json` (`330` upstream providers, curated snapshot of `10` providers / `232` active models in `config/models_registry.json`), with live **"Sync models.dev"** button, dialect & API base overrides, env key status badge, session-only key override, and persistent config at `~/.config/alien-harness-desktop/config.json` (`0600`).
   - **Default Provider / Model**: **DeepSeek API** (`deepseek` / `deepseek-flash`, `https://api.deepseek.com`, `openai` dialect, `DEEPSEEK_API_KEY`, `1,048,576` ctx, `$0.15/$0.60/M`, cache read `$0.003/M`).
   - **3-Column Split Workspace**: Left sidebar (`Files`, `Sessions`, `Plugins` with core lock), Center pane (`Streaming Chat`, collapsible `Reasoning`, interactive `Action Cards`, prompt bar, plus live toggle to the **AlienTouch-generated `AlienHarnessADETouchRootView`**), Right inspector (`Diff`, `CodeGraph /graph`, `Goal` progress), Bottom drawer (`Team`, `Tools`, `Terminal`).

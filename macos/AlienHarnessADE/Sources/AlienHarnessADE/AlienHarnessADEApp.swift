@@ -9,6 +9,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   private let client: HarnessRpcClient
   private let vm: ADEViewModel
   private let catalog: ModelCatalogStore
+  private let sessionStore: SessionStore
   private let harnessPath: String?
   private let verifyWindow: Bool
 
@@ -16,12 +17,14 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     client: HarnessRpcClient,
     vm: ADEViewModel,
     catalog: ModelCatalogStore,
+    sessionStore: SessionStore,
     harnessPath: String?,
     verifyWindow: Bool
   ) {
     self.client = client
     self.vm = vm
     self.catalog = catalog
+    self.sessionStore = sessionStore
     self.harnessPath = harnessPath
     self.verifyWindow = verifyWindow
     super.init()
@@ -64,6 +67,11 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
         apiKeyOverride: keyOv
       )
     }
+
+    let store = self.sessionStore
+    Task { @MainActor in
+      await store.syncAllSources()
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -84,7 +92,9 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     )
     win.title = "Alien Harness ADE"
     win.minSize = NSSize(width: 960, height: 600)
-    win.contentViewController = NSHostingController(rootView: ADEDesktopView(client: client, vm: vm, catalog: catalog))
+    win.contentViewController = NSHostingController(
+      rootView: ADEDesktopView(client: client, vm: vm, catalog: catalog, sessionStore: sessionStore)
+    )
     win.setContentSize(NSSize(width: 1280, height: 820))
     win.isReleasedWhenClosed = false
     return win
@@ -129,6 +139,20 @@ enum AlienHarnessADEntry {
       exit(exitCode)
     }
 
+    if args.contains("--smoke-import") {
+      let sem = DispatchSemaphore(value: 0)
+      final class CodeBox: @unchecked Sendable { var code: Int32 = 1 }
+      let box = CodeBox()
+      Task { @MainActor in
+        box.code = await runSmokeImport()
+        sem.signal()
+      }
+      while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+      }
+      exit(box.code)
+    }
+
     let verifyWin = args.contains("--verify-window")
     let harness = explicitHarness ?? (FileManager.default.isExecutableFile(atPath: defaultHarness) ? defaultHarness : nil)
     let cliProvider = flagValue("--provider", in: args)
@@ -147,12 +171,147 @@ enum AlienHarnessADEntry {
       client.apiDialect = catalog.config.apiDialect
       client.apiKeyEnv = catalog.config.apiKeyEnv
       let vm = ADEViewModel()
-      let delegate = ADEAppDelegate(client: client, vm: vm, catalog: catalog, harnessPath: harness, verifyWindow: verifyWin)
+      let sessionStore = SessionStore()
+      let delegate = ADEAppDelegate(
+        client: client,
+        vm: vm,
+        catalog: catalog,
+        sessionStore: sessionStore,
+        harnessPath: harness,
+        verifyWindow: verifyWin
+      )
       app.delegate = delegate
       withExtendedLifetime(delegate) {
         app.run()
       }
     }
+  }
+
+  private static func isSortedDesc(_ items: [ImportedSession]) -> Bool {
+    guard items.count >= 2 else { return true }
+    for i in 0..<(items.count - 1) {
+      if items[i].lastActive < items[i + 1].lastActive {
+        return false
+      }
+    }
+    return true
+  }
+
+  @MainActor
+  private static func runSmokeImport() async -> Int32 {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("ade-import-smoke-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: tmp) }
+
+    let now = Date()
+    let iso = ISO8601DateFormatter()
+    let sources = SessionSourceKind.allCases
+
+    do {
+      try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+      for (idx, src) in sources.enumerated() {
+        let dir = tmp.appendingPathComponent(src.rawValue)
+        let ts = iso.string(from: now.addingTimeInterval(Double(-idx * 3600)))
+        let ws = (idx % 2 == 0) ? "workspace-alpha" : "workspace-beta"
+        let status = (idx < 3) ? "active" : (idx < 7 ? "idle" : "archived")
+        let pinned = (idx == 2 || idx == 5)
+        let secretNote = (idx == 0) ? " key=sk-test1234567890" : ""
+        let jsonLine = "{\"title\":\"\(src.displayName) task \(idx)\(secretNote)\",\"workspace\":\"\(ws)\",\"model\":\"deepseek-flash\",\"status\":\"\(status)\",\"pinned\":\(pinned),\"timestamp\":\"\(ts)\"}\n"
+
+        if src == .claudeCode {
+          let pDir = dir.appendingPathComponent("proj-\(ws)")
+          try fm.createDirectory(at: pDir, withIntermediateDirectories: true)
+          try jsonLine.write(to: pDir.appendingPathComponent("sess-\(idx).jsonl"), atomically: true, encoding: .utf8)
+        } else if src == .antigravity {
+          let cDir = dir.appendingPathComponent("conv-\(idx)")
+          let logDir = cDir.appendingPathComponent(".system_generated/logs")
+          try fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+          try jsonLine.write(to: cDir.appendingPathComponent("session.json"), atomically: true, encoding: .utf8)
+          try jsonLine.write(to: logDir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+        } else if src == .vscode {
+          let wDir = dir.appendingPathComponent("ws-\(idx)/chatSessions")
+          try fm.createDirectory(at: wDir, withIntermediateDirectories: true)
+          try jsonLine.write(to: wDir.appendingPathComponent("chat-\(idx).json"), atomically: true, encoding: .utf8)
+        } else {
+          try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+          try jsonLine.write(to: dir.appendingPathComponent("sess-\(idx).jsonl"), atomically: true, encoding: .utf8)
+        }
+      }
+    } catch {
+      print("{\"ok\":false,\"error\":\"fixture_write_failed\"}")
+      return 1
+    }
+
+    let fxStore = SessionStore()
+    await fxStore.syncAllSources(fixtureRoot: tmp.path)
+
+    let all10Ok = (fxStore.sessions.count == 10 && fxStore.sourceProgress.filter { $0.state == .imported }.count == 10)
+    let uniqueIconsOk = (Set(sources.map(\.sfSymbol)).count == 10)
+    let sortedOk = isSortedDesc(fxStore.filteredSessions)
+    let maskOk = !fxStore.sessions.contains { $0.title.contains("sk-test1234567890") }
+
+    // Multi-criteria filter checks
+    fxStore.selectedSource = .cursor
+    let srcFilterOk = (fxStore.filteredSessions.count == 1 && fxStore.filteredSessions.first?.source == .cursor)
+    fxStore.clearFilters()
+
+    fxStore.timeRange = .last24h
+    let timeFilterOk = (!fxStore.filteredSessions.isEmpty && fxStore.filteredSessions.count <= 10 && isSortedDesc(fxStore.filteredSessions))
+    fxStore.clearFilters()
+
+    fxStore.selectedWorkspace = "workspace-alpha"
+    let wsFilterOk = (fxStore.filteredSessions.count == 5 && isSortedDesc(fxStore.filteredSessions))
+    fxStore.clearFilters()
+
+    fxStore.pinnedOnly = true
+    let pinFilterOk = (fxStore.filteredSessions.count == 2 && isSortedDesc(fxStore.filteredSessions))
+    fxStore.clearFilters()
+
+    fxStore.selectedWorkspace = "workspace-alpha"
+    fxStore.selectedStatus = "active"
+    fxStore.searchQuery = "flash"
+    let combinedOk = (fxStore.filteredSessions.count >= 1 && isSortedDesc(fxStore.filteredSessions))
+    fxStore.clearFilters()
+
+    // Read-only live local ADE/IDE scan (aggregate counts only; zero private paths/names printed)
+    let liveStart = Date()
+    let liveStore = SessionStore()
+    await liveStore.syncAllSources(fixtureRoot: nil)
+    let liveElapsedMs = Int(Date().timeIntervalSince(liveStart) * 1000.0)
+    var liveBySource: [String: Int] = [:]
+    for sp in liveStore.sourceProgress where sp.importedCount > 0 {
+      liveBySource[sp.source.rawValue] = sp.importedCount
+    }
+    let liveSortedOk = isSortedDesc(liveStore.filteredSessions)
+
+    let ok = all10Ok && uniqueIconsOk && sortedOk && maskOk
+      && srcFilterOk && timeFilterOk && wsFilterOk && pinFilterOk && combinedOk && liveSortedOk
+
+    let summary: [String: Any] = [
+      "ok": ok,
+      "fixtureImported": fxStore.sessions.count,
+      "all10SourcesImported": all10Ok,
+      "uniqueSourceIcons": Set(sources.map(\.sfSymbol)).count,
+      "strictLastActiveOrder": sortedOk,
+      "secretMaskCheck": maskOk,
+      "filters": [
+        "source": srcFilterOk,
+        "timeRange": timeFilterOk,
+        "workspace": wsFilterOk,
+        "pinned": pinFilterOk,
+        "combined": combinedOk,
+      ],
+      "liveSourcesFound": liveBySource.count,
+      "liveBySource": liveBySource,
+      "liveTotalSessions": liveStore.sessions.count,
+      "liveLastActiveSorted": liveSortedOk,
+      "liveElapsedMs": liveElapsedMs,
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
+       let s = String(data: data, encoding: .utf8) {
+      print(s)
+    }
+    return ok ? 0 : 1
   }
 
   private static func flagValue(_ flag: String, in args: [String]) -> String? {

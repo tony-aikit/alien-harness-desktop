@@ -11,7 +11,7 @@ ALIEN_LIB := $(ALIEN_DIR)/lib
 PIT_JOBS ?= 4
 PIT_MIN_SCORE ?= 9000
 
-PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry
+PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync
 PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
@@ -71,6 +71,7 @@ touch-emit:
 swift-build:
 	cd macos/AlienHarnessADE && swift build -c release
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-rpc --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
+	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-import
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --verify-window --workspace "$(CURDIR)"
 
 macos-app: swift-build

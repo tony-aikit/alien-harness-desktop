@@ -38,6 +38,7 @@ PLUGINS = [
     "goal_driver",
     "plugin_registry",
     "model_registry",
+    "session_sync",
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -132,7 +133,7 @@ def check_fmt_and_types() -> None:
     )
     if r_ir.returncode != 0:
         fail(f"strict --caps none failed on ade_surface_ir.aln:\n{r_ir.stderr}")
-    print("[PASS] alien-fmt & strict --caps none typecheck (7/7 modules)")
+    print(f"[PASS] alien-fmt & strict --caps none typecheck ({len(PLUGINS) + 1}/{len(PLUGINS) + 1} modules)")
 
 
 def check_agul_spec() -> None:
@@ -188,6 +189,10 @@ def check_runtime_and_budgets() -> None:
     if rc3 != 0:
         fail(f"swift AlienHarnessADE --smoke-rpc failed (rc={rc3})")
 
+    rc4, ms4, rss4 = measure_rss([str(swift_bin), "--smoke-import"])
+    if rc4 != 0:
+        fail(f"swift AlienHarnessADE --smoke-import failed (rc={rc4})")
+
     print(
         f"[PASS] runtime & RPC parity:\n"
         f"  alien-harness-desktop binary: {cli.stat().st_size:,} B\n"
@@ -195,7 +200,8 @@ def check_runtime_and_budgets() -> None:
         f"  AlienHarnessADE (Swift 6):    {swift_bin.stat().st_size:,} B\n"
         f"  cli --check-spec:             {ms1:.1f} ms | peak RSS {rss1:.2f} MiB\n"
         f"  cli --rpc-smoke (live RPC):   {ms2:.1f} ms | peak RSS {rss2:.2f} MiB\n"
-        f"  AlienHarnessADE --smoke-rpc:  {ms3:.1f} ms | peak RSS {rss3:.2f} MiB"
+        f"  AlienHarnessADE --smoke-rpc:  {ms3:.1f} ms | peak RSS {rss3:.2f} MiB\n"
+        f"  AlienHarnessADE --smoke-imp:  {ms4:.1f} ms | peak RSS {rss4:.2f} MiB"
     )
 
 
