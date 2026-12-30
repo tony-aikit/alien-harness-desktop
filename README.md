@@ -52,7 +52,8 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 | `src/plugins/plugin_registry.aln` | Slot registry, core lock, permission/agent presets, secret masking | **98.73%** | 79 | 77 | 1 | 1 | 0 |
 | `src/plugins/model_registry.aln` | `models.dev`-aligned providers/models, URL validation, `deepseek-flash` default | **93.33%** | 60 | 56 | 0 | 4 | 0 |
 | `src/plugins/session_sync.aln` | 10-source icons, multi-criteria filters, dedup upsert, strict `last-active-ms` sort | **95.34%** | 86 | 82 | 0 | 4 | 0 |
-| **Weighted Total** | **8 / 8 leaf modules PASS** | **93.78%** | **418** | **391** | **1** | **26** | **0** |
+| `src/plugins/protocol_gateway.aln` | ACP v1 & MCP `2025-03-26` negotiation, routing, loopback-only guard | **100.00%** | 10 | 10 | 0 | 0 | 0 |
+| **Weighted Total** | **9 / 9 leaf modules PASS** | **93.93%** | **428** | **401** | **1** | **26** | **0** |
 
 ## Measured Footprint & Performance (macOS ARM64)
 
@@ -68,6 +69,10 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 
 ## Native macOS ADE Features
 
+- **Dual ACP v1 & MCP `2025-03-26` Gateway (loopback-only)**:
+  - **ACP v1** ([agentclientprotocol.com](https://agentclientprotocol.com/get-started/introduction)): TCP loopback `127.0.0.1:7341` (auto-started with app) and stdio `--acp` (`initialize`, `session/new`, `session/load`, `session/set_mode`, `session/set_model`, `session/cancel`, `session/prompt`).
+  - **MCP `2025-03-26`**: Streamable HTTP `http://127.0.0.1:7342/mcp` (auto-started with app) and stdio `--mcp` exposing 6 tools (`alien_harness_state`, `alien_harness_prompt`, `ade_list_providers`, `ade_query_sessions`, `ade_validate_layout`, `ade_mask_secrets`) and 3 resources (`ade://config/default`, `ade://registry/providers`, `ade://spec/desktop`).
+  - **Control Panel**: Click the **`ACP · MCP`** pill on the toolbar to start/stop either server, copy Zed/MCP configs, and inspect redacted live activity.
 - **Multi-ADE/IDE Session Import & Live Sync**: Read-only auto-scan across 10 sources with live per-source progress bar, distinct colored SF Symbol source icon badges, secret masking, multi-criteria filters (search, source chips, time range `1h/24h/7d/30d`, status, workspace, pinned), and strict **Last Active ↓** ordering (`Alien Harness`, `Claude Code`, `Antigravity`, `DSH`, `Codex`, `Cursor`, `VS Code`, `OpenCode`, `Zed`, `Pi`).
 - **Providers & Models (`models.dev` standard)**: Syncs from `https://models.dev/api.json` (`330` upstream providers, curated snapshot of `10` providers / `232` active models in `config/models_registry.json`), with live **"Sync models.dev"** button, dialect & API base overrides, env key status badge, session-only key override, and persistent config at `~/.config/alien-harness-desktop/config.json` (`0600`).
   - **Default Provider / Model**: **DeepSeek API** (`deepseek` / `deepseek-flash`, `https://api.deepseek.com`, `openai` dialect, `DEEPSEEK_API_KEY`, `1,048,576` ctx, `$0.15/$0.60/M`, cache read `$0.003/M`).

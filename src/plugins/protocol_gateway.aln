@@ -1,0 +1,80 @@
+;;; src/plugins/protocol_gateway.aln -- Pure-Alien ACP v1 & MCP 2025-03-26 gateway helpers.
+;;; Provides version negotiation, method classification, loopback-only bind validation,
+;;; initialize capability JSON, and client config snippets (--strict-types --caps none).
+
+(module protocol_gateway
+  (export
+    acp-protocol-version acp-negotiate-version mcp-negotiate-version
+    classify-acp-method classify-mcp-method valid-loopback-bind?
+    acp-capabilities-json mcp-capabilities-json
+    format-zed-acp-snippet format-mcp-client-snippet)
+
+  ;; Official Agent Client Protocol major version supported by this server.
+  (def acp-protocol-version () -> i64 1)
+
+  ;; Negotiate ACP major version (returns 0 for invalid < 1, clamps >= 1 to supported v1).
+  (def acp-negotiate-version ((client-ver i64)) -> i64
+    (if (fx< client-ver 1) 0 (acp-protocol-version)))
+
+  ;; Negotiate MCP protocol version string (echoes 2025-03-26 or 2024-11-05, else latest).
+  (def mcp-negotiate-version ((client-ver str)) -> str
+    (cond
+      ((equal client-ver "2024-11-05") "2024-11-05")
+      ((equal client-ver "2025-03-26") "2025-03-26")
+      (t "2025-03-26")))
+
+  ;; Classify an incoming ACP v1 JSON-RPC 2.0 method string.
+  (def classify-acp-method ((method str)) -> sym
+    (cond
+      ((equal method "initialize") 'acp-init)
+      ((equal method "authenticate") 'acp-auth)
+      ((equal method "session/new") 'acp-new)
+      ((equal method "session/load") 'acp-load)
+      ((equal method "session/prompt") 'acp-prompt)
+      ((equal method "session/cancel") 'acp-cancel)
+      ((equal method "session/set_mode") 'acp-mode)
+      ((equal method "session/set_model") 'acp-model)
+      (t 'unknown)))
+
+  ;; Classify an incoming MCP 2025-03-26 JSON-RPC 2.0 method string.
+  (def classify-mcp-method ((method str)) -> sym
+    (cond
+      ((equal method "initialize") 'mcp-init)
+      ((equal method "notifications/initialized") 'mcp-ready)
+      ((equal method "ping") 'mcp-ping)
+      ((equal method "tools/list") 'mcp-tools-list)
+      ((equal method "tools/call") 'mcp-tools-call)
+      ((equal method "resources/list") 'mcp-res-list)
+      ((equal method "resources/read") 'mcp-res-read)
+      (t 'unknown)))
+
+  ;; Fail-closed validation: allow ONLY loopback hosts and unprivileged TCP ports [1024..65535].
+  (def valid-loopback-bind? ((host str) (port i64)) -> bool
+    (and (or (equal host "127.0.0.1")
+             (equal host "localhost")
+             (equal host "::1"))
+         (fx>= port 1024)
+         (fx<= port 65535)))
+
+  ;; Format ACP v1 initialize result JSON payload.
+  (def acp-capabilities-json ((agent-name str) (version str)) -> str
+    (cat "{\"protocolVersion\":1"
+         ",\"agentCapabilities\":{\"loadSession\":true,\"promptCapabilities\":{\"image\":true,\"embeddedContext\":false}}"
+         ",\"agentInfo\":{\"name\":\"" agent-name "\",\"version\":\"" version "\"}"
+         ",\"authMethods\":[]}"))
+
+  ;; Format MCP 2025-03-26 initialize result JSON payload.
+  (def mcp-capabilities-json ((server-name str) (version str)) -> str
+    (cat "{\"protocolVersion\":\"2025-03-26\""
+         ",\"capabilities\":{\"tools\":{\"listChanged\":false},\"resources\":{\"listChanged\":false}}"
+         ",\"serverInfo\":{\"name\":\"" server-name "\",\"version\":\"" version "\"}}"))
+
+  ;; Format copy-ready Zed agent_servers ACP configuration JSON snippet.
+  (def format-zed-acp-snippet ((bin-path str) (workspace str)) -> str
+    (cat "{\"agent_servers\":{\"Alien Harness\":{\"type\":\"custom\",\"command\":\"" bin-path
+         "\",\"args\":[\"--acp\",\"--workspace\",\"" workspace "\"]}}}"))
+
+  ;; Format copy-ready MCP mcpServers configuration JSON snippet.
+  (def format-mcp-client-snippet ((bin-path str) (workspace str)) -> str
+    (cat "{\"mcpServers\":{\"alien-harness\":{\"command\":\"" bin-path
+         "\",\"args\":[\"--mcp\",\"--workspace\",\"" workspace "\"]}}}")))

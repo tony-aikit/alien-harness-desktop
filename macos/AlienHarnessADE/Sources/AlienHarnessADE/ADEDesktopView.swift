@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import Observation
 import AlienHarnessADECore
 
@@ -10,7 +11,10 @@ public final class ADEViewModel {
   public var showPalette = false
   public var showModelsSheet = false
   public var showImportSheet = false
+  public var showProtocolsSheet = false
   public var showTouchCanvas = false
+  public var protocolSnippetTab = "Zed ACP"
+  public var copiedNotice = ""
   public var leftSidebarWidth: CGFloat = 276
   public var rightDockWidth: CGFloat = 316
   public var rightTab = "Files"
@@ -32,12 +36,20 @@ public struct ADEDesktopView: View {
   @Bindable var vm: ADEViewModel
   @Bindable var catalog: ModelCatalogStore
   @Bindable var sessionStore: SessionStore
+  @Bindable var protocols: ProtocolServerManager
 
-  public init(client: HarnessRpcClient, vm: ADEViewModel, catalog: ModelCatalogStore, sessionStore: SessionStore) {
+  public init(
+    client: HarnessRpcClient,
+    vm: ADEViewModel,
+    catalog: ModelCatalogStore,
+    sessionStore: SessionStore,
+    protocols: ProtocolServerManager
+  ) {
     self.client = client
     self.vm = vm
     self.catalog = catalog
     self.sessionStore = sessionStore
+    self.protocols = protocols
   }
 
   public var body: some View {
@@ -85,6 +97,7 @@ public struct ADEDesktopView: View {
     .sheet(isPresented: $vm.showPalette) { commandPaletteSheet }
     .sheet(isPresented: $vm.showModelsSheet) { modelsSettingsSheet }
     .sheet(isPresented: $vm.showImportSheet) { sessionImportSheet }
+    .sheet(isPresented: $vm.showProtocolsSheet) { protocolsSheet }
     .sheet(item: Binding(
       get: { client.pendingApproval },
       set: { client.pendingApproval = $0 }
@@ -173,6 +186,22 @@ public struct ADEDesktopView: View {
       }
 
       Spacer()
+
+      Button {
+        vm.copiedNotice = ""
+        vm.showProtocolsSheet = true
+      } label: {
+        HStack(spacing: 4) {
+          Circle().fill(protocols.acpRunning ? Color.green : Color.gray).frame(width: 6, height: 6)
+          Text("ACP")
+          Circle().fill(protocols.mcpRunning ? Color.green : Color.gray).frame(width: 6, height: 6)
+          Text("MCP")
+        }
+        .font(.caption2.bold())
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .help("Open ACP v1 & MCP 2025-03-26 Server Control Panel")
 
       Button {
         vm.showImportSheet = true
@@ -1200,6 +1229,152 @@ public struct ADEDesktopView: View {
       .padding(12)
     }
     .frame(width: 680, height: 500)
+  }
+
+  private var protocolsSheet: some View {
+    let exePath = Bundle.main.executablePath ?? CommandLine.arguments.first ?? "AlienHarnessADE"
+    let ws = client.workspacePath
+    let snippet: String = {
+      switch vm.protocolSnippetTab {
+      case "MCP Stdio":
+        return protocols.mcpStdioConfigSnippet(binPath: exePath, workspace: ws)
+      case "MCP HTTP":
+        return protocols.mcpHttpConfigSnippet()
+      default:
+        return protocols.zedAcpConfigSnippet(binPath: exePath, workspace: ws)
+      }
+    }()
+
+    return VStack(spacing: 0) {
+      HStack {
+        Label("ACP v1 & MCP 2025-03-26 Servers", systemImage: "network")
+          .font(.headline)
+        Spacer()
+        Text("Loopback-only (127.0.0.1)")
+          .font(.caption)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3)
+          .background(Color.green.opacity(0.16))
+          .clipShape(Capsule())
+      }
+      .padding(14)
+      Divider()
+
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            Circle().fill(protocols.acpRunning ? Color.green : Color.gray).frame(width: 8, height: 8)
+            Text("ACP v1 Server").font(.callout.bold())
+            Spacer()
+            Button(protocols.acpRunning ? "Stop" : "Start") {
+              if protocols.acpRunning { protocols.stopAcp() } else { protocols.startAcp() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+          Text("TCP: 127.0.0.1:\(protocols.acpPort)").font(.system(.caption, design: .monospaced))
+          Text("Stdio: --acp --workspace <dir>").font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+          Text("Spec: agentclientprotocol.com (v1) · \(protocols.acpRequestCount) reqs")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            Circle().fill(protocols.mcpRunning ? Color.green : Color.gray).frame(width: 8, height: 8)
+            Text("MCP 2025-03-26 Server").font(.callout.bold())
+            Spacer()
+            Button(protocols.mcpRunning ? "Stop" : "Start") {
+              if protocols.mcpRunning { protocols.stopMcp() } else { protocols.startMcp() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+          Text("HTTP: http://127.0.0.1:\(protocols.mcpPort)/mcp").font(.system(.caption, design: .monospaced))
+          Text("Stdio: --mcp --workspace <dir>").font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+          Text("6 tools · 3 resources · \(protocols.mcpRequestCount) reqs")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+      }
+      .padding(14)
+
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Picker("Client Config", selection: $vm.protocolSnippetTab) {
+            Text("Zed ACP").tag("Zed ACP")
+            Text("MCP Stdio").tag("MCP Stdio")
+            Text("MCP HTTP").tag("MCP HTTP")
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .frame(width: 280)
+          Spacer()
+          if !vm.copiedNotice.isEmpty {
+            Text(vm.copiedNotice).font(.caption2).foregroundStyle(.green)
+          }
+          Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(snippet, forType: .string)
+            vm.copiedNotice = "Copied!"
+          } label: {
+            Label("Copy Config", systemImage: "doc.on.doc")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+
+        ScrollView {
+          Text(snippet)
+            .font(.system(.caption, design: .monospaced))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+        }
+        .frame(height: 150)
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+
+        Text("Live Activity (secrets redacted)").font(.caption.bold())
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 3) {
+            if protocols.eventLog.isEmpty {
+              Text("Waiting for ACP or MCP client connections...").font(.caption2).foregroundStyle(.secondary)
+            } else {
+              ForEach(Array(protocols.eventLog.enumerated()), id: \.offset) { _, entry in
+                Text(entry).font(.system(.caption2, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
+              }
+            }
+          }
+          .padding(8)
+        }
+        .frame(height: 110)
+        .background(Color.secondary.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+      }
+      .padding(.horizontal, 14)
+
+      Divider()
+      HStack {
+        Text("Default model: \(catalog.config.provider)/\(catalog.config.model)")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("Done") { vm.showProtocolsSheet = false }
+          .buttonStyle(.borderedProminent)
+      }
+      .padding(12)
+    }
+    .frame(width: 720, height: 520)
   }
 
   private func approvalSheet(card: ADEActionCard) -> some View {

@@ -1,0 +1,58 @@
+;;; tests/pit_protocol_gateway_test.aln -- Unit, boundary, and PIT tests for protocol_gateway.aln
+
+(import protocol_gateway :as pg)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Test ACP v1 & MCP 2025-03-26 version negotiation and method classification.
+(def- test-versions-and-methods () -> bool !io
+  (and (assert-true (fx= (pg/acp-protocol-version) 1) "acp-ver-1")
+       (assert-true (fx= (pg/acp-negotiate-version 0) 0) "acp-neg-0-invalid")
+       (assert-true (fx= (pg/acp-negotiate-version 1) 1) "acp-neg-1")
+       (assert-true (fx= (pg/acp-negotiate-version 99) 1) "acp-neg-99")
+       (assert-true (equal (pg/mcp-negotiate-version "2024-11-05") "2024-11-05") "mcp-neg-2024")
+       (assert-true (equal (pg/mcp-negotiate-version "2025-03-26") "2025-03-26") "mcp-neg-2025")
+       (assert-true (equal (pg/mcp-negotiate-version "2099-01-01") "2025-03-26") "mcp-neg-fallback")
+       (assert-true (eq (pg/classify-acp-method "initialize") 'acp-init) "acp-init")
+       (assert-true (eq (pg/classify-acp-method "authenticate") 'acp-auth) "acp-auth")
+       (assert-true (eq (pg/classify-acp-method "session/new") 'acp-new) "acp-new")
+       (assert-true (eq (pg/classify-acp-method "session/load") 'acp-load) "acp-load")
+       (assert-true (eq (pg/classify-acp-method "session/prompt") 'acp-prompt) "acp-prompt")
+       (assert-true (eq (pg/classify-acp-method "session/cancel") 'acp-cancel) "acp-cancel")
+       (assert-true (eq (pg/classify-acp-method "session/set_mode") 'acp-mode) "acp-mode")
+       (assert-true (eq (pg/classify-acp-method "session/set_model") 'acp-model) "acp-model")
+       (assert-true (eq (pg/classify-acp-method "nope") 'unknown) "acp-unknown")
+       (assert-true (eq (pg/classify-mcp-method "initialize") 'mcp-init) "mcp-init")
+       (assert-true (eq (pg/classify-mcp-method "notifications/initialized") 'mcp-ready) "mcp-ready")
+       (assert-true (eq (pg/classify-mcp-method "ping") 'mcp-ping) "mcp-ping")
+       (assert-true (eq (pg/classify-mcp-method "tools/list") 'mcp-tools-list) "mcp-tools-list")
+       (assert-true (eq (pg/classify-mcp-method "tools/call") 'mcp-tools-call) "mcp-tools-call")
+       (assert-true (eq (pg/classify-mcp-method "resources/list") 'mcp-res-list) "mcp-res-list")
+       (assert-true (eq (pg/classify-mcp-method "resources/read") 'mcp-res-read) "mcp-res-read")
+       (assert-true (eq (pg/classify-mcp-method "nope") 'unknown) "mcp-unknown")))
+
+;; Test loopback-only fail-closed bind validation and JSON payload builders.
+(def- test-bind-and-json () -> bool !io
+  (let ((acp-j (pg/acp-capabilities-json "alien-harness-desktop" "0.2.0"))
+        (mcp-j (pg/mcp-capabilities-json "alien-harness-desktop" "0.2.0"))
+        (zed-s (pg/format-zed-acp-snippet "/bin/ade" "/ws"))
+        (mcp-s (pg/format-mcp-client-snippet "/bin/ade" "/ws")))
+    (and (assert-true (pg/valid-loopback-bind? "127.0.0.1" 7341) "bind-ipv4-ok")
+         (assert-true (pg/valid-loopback-bind? "localhost" 1024) "bind-lo-min-1024")
+         (assert-true (pg/valid-loopback-bind? "::1" 65535) "bind-ipv6-max-65535")
+         (assert-true (not (pg/valid-loopback-bind? "0.0.0.0" 7341)) "bind-any-deny")
+         (assert-true (not (pg/valid-loopback-bind? "127.0.0.1" 1023)) "bind-port-1023-deny")
+         (assert-true (not (pg/valid-loopback-bind? "127.0.0.1" 65536)) "bind-port-65536-deny")
+         (assert-true (fx>= (string-find acp-j "\"protocolVersion\":1" 0) 0) "acp-cap-ver")
+         (assert-true (fx>= (string-find acp-j "\"loadSession\":true" 0) 0) "acp-cap-load")
+         (assert-true (fx>= (string-find mcp-j "\"protocolVersion\":\"2025-03-26\"" 0) 0) "mcp-cap-ver")
+         (assert-true (fx>= (string-find zed-s "\"--acp\"" 0) 0) "zed-snippet-acp")
+         (assert-true (fx>= (string-find mcp-s "\"--mcp\"" 0) 0) "mcp-snippet-mcp"))))
+
+;; Run all protocol_gateway tests.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-versions-and-methods) (test-bind-and-json))
+    (progn (print "[PASS] pit_protocol_gateway_test") 0)
+    (progn (print "[FAIL] pit_protocol_gateway_test") 1)))

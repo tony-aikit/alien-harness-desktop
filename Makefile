@@ -11,7 +11,7 @@ ALIEN_LIB := $(ALIEN_DIR)/lib
 PIT_JOBS ?= 4
 PIT_MIN_SCORE ?= 9000
 
-PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync
+PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync protocol_gateway
 PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
@@ -72,6 +72,7 @@ swift-build:
 	cd macos/AlienHarnessADE && swift build -c release
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-rpc --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-import
+	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-protocols --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --verify-window --workspace "$(CURDIR)"
 
 macos-app: swift-build
@@ -101,6 +102,7 @@ build/alien-harness-desktop: src/ade/ade_cli.aln src/ade/ade_surface_ir.aln $(PL
 e2e: build/alien-harness-desktop
 	build/alien-harness-desktop --check-spec
 	build/alien-harness-desktop --rpc-smoke --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
+	build/alien-harness-desktop --acp-smoke --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 
 bench: build/alien-harness-desktop
 	build/alien-harness-desktop --bench

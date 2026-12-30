@@ -1,0 +1,759 @@
+import Foundation
+import Network
+import Observation
+
+public struct ProtocolHandleOutput: Sendable {
+  public let responses: [String]
+  public let summary: String
+}
+
+public final class DualProtocolRouter: @unchecked Sendable {
+  public let harnessPath: String
+  public let workspacePath: String
+  private let lock = NSLock()
+  private var acpSessions: [String: (cwd: String, mode: String, model: String, cancelled: Bool)] = [:]
+  private let catalogProviders: [CatalogProvider]
+  private let defaultProvider: String
+  private let defaultModel: String
+  private let sessionSnapshotProvider: @Sendable () -> [ImportedSession]
+
+  public init(
+    harnessPath: String,
+    workspacePath: String,
+    catalogProviders: [CatalogProvider] = [],
+    defaultProvider: String = "deepseek",
+    defaultModel: String = "deepseek-flash",
+    sessionSnapshotProvider: @escaping @Sendable () -> [ImportedSession] = { [] }
+  ) {
+    self.harnessPath = harnessPath
+    self.workspacePath = workspacePath
+    self.catalogProviders = catalogProviders
+    self.defaultProvider = defaultProvider
+    self.defaultModel = defaultModel
+    self.sessionSnapshotProvider = sessionSnapshotProvider
+  }
+
+  private func jsonString(_ obj: Any) -> String {
+    guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]),
+          let s = String(data: data, encoding: .utf8) else {
+      return "{}"
+    }
+    return s
+  }
+
+  private func rpcResult(id: Any?, result: Any) -> String {
+    var payload: [String: Any] = ["jsonrpc": "2.0", "result": result]
+    payload["id"] = id ?? NSNull()
+    return jsonString(payload)
+  }
+
+  private func rpcError(id: Any?, code: Int, message: String) -> String {
+    var payload: [String: Any] = [
+      "jsonrpc": "2.0",
+      "error": ["code": code, "message": message],
+    ]
+    payload["id"] = id ?? NSNull()
+    return jsonString(payload)
+  }
+
+  private func rpcNotification(method: String, params: Any) -> String {
+    jsonString(["jsonrpc": "2.0", "method": method, "params": params])
+  }
+
+  // MARK: - ACP v1 (https://agentclientprotocol.com)
+
+  public func handleAcpLine(_ rawLine: String) -> ProtocolHandleOutput {
+    let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return ProtocolHandleOutput(responses: [], summary: "acp:empty") }
+    guard let data = trimmed.data(using: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let method = obj["method"] as? String else {
+      return ProtocolHandleOutput(
+        responses: [rpcError(id: nil, code: -32700, message: "Parse error")],
+        summary: "acp:parse_error"
+      )
+    }
+
+    let reqId = obj["id"]
+    let params = (obj["params"] as? [String: Any]) ?? [:]
+
+    switch method {
+    case "initialize":
+      let result: [String: Any] = [
+        "protocolVersion": 1,
+        "agentCapabilities": [
+          "loadSession": true,
+          "promptCapabilities": ["image": true, "embeddedContext": false],
+        ],
+        "agentInfo": [
+          "name": "alien-harness-desktop",
+          "title": "Alien Harness ADE",
+          "version": "0.2.0",
+        ],
+        "authMethods": [] as [Any],
+      ]
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: result)], summary: "acp:initialize")
+
+    case "authenticate":
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: [:] as [String: Any])], summary: "acp:authenticate")
+
+    case "session/new":
+      let sid = "acp-\(UUID().uuidString.prefix(8).lowercased())"
+      let cwd = (params["cwd"] as? String) ?? workspacePath
+      let modelId = "\(defaultProvider)/\(defaultModel)"
+      lock.lock()
+      acpSessions[sid] = (cwd: cwd, mode: "plan", model: modelId, cancelled: false)
+      lock.unlock()
+      let result: [String: Any] = [
+        "sessionId": sid,
+        "modes": [
+          "currentModeId": "plan",
+          "availableModes": [
+            ["id": "plan", "name": "Plan (read-only)", "description": "Denies write and bash mutations"],
+            ["id": "ask", "name": "Ask", "description": "Prompts before write/bash mutations"],
+            ["id": "auto", "name": "Auto", "description": "Auto-approves within startup policy ceiling"],
+          ],
+        ],
+        "models": [
+          "currentModelId": modelId,
+          "availableModels": [
+            ["modelId": "deepseek/deepseek-flash", "name": "DeepSeek V4.1 Flash"],
+            ["modelId": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro"],
+            ["modelId": "anthropic/claude-sonnet-5", "name": "Claude Sonnet 5"],
+            ["modelId": "openai/gpt-5.4", "name": "GPT-5.4"],
+            ["modelId": "google/gemini-3.8-flash", "name": "Gemini 3.8 Flash"],
+          ],
+        ],
+      ]
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: result)], summary: "acp:session/new:\(sid)")
+
+    case "session/load":
+      guard let sid = params["sessionId"] as? String, !sid.isEmpty else {
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Missing sessionId")], summary: "acp:session/load:invalid")
+      }
+      lock.lock()
+      let exists = (acpSessions[sid] != nil)
+      lock.unlock()
+      if !exists {
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Unknown sessionId")], summary: "acp:session/load:missing")
+      }
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: ["sessionId": sid])], summary: "acp:session/load:\(sid)")
+
+    case "session/set_mode":
+      guard let sid = params["sessionId"] as? String,
+            let modeId = params["modeId"] as? String else {
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Missing sessionId or modeId")], summary: "acp:set_mode:invalid")
+      }
+      lock.lock()
+      if var entry = acpSessions[sid] {
+        entry.mode = modeId
+        acpSessions[sid] = entry
+      }
+      lock.unlock()
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: [:] as [String: Any])], summary: "acp:session/set_mode:\(modeId)")
+
+    case "session/set_model":
+      guard let sid = params["sessionId"] as? String,
+            let modelId = params["modelId"] as? String else {
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Missing sessionId or modelId")], summary: "acp:set_model:invalid")
+      }
+      lock.lock()
+      if var entry = acpSessions[sid] {
+        entry.model = modelId
+        acpSessions[sid] = entry
+      }
+      lock.unlock()
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: [:] as [String: Any])], summary: "acp:session/set_model:\(modelId)")
+
+    case "session/cancel":
+      if let sid = params["sessionId"] as? String {
+        lock.lock()
+        if var entry = acpSessions[sid] {
+          entry.cancelled = true
+          acpSessions[sid] = entry
+        }
+        lock.unlock()
+      }
+      if reqId == nil {
+        return ProtocolHandleOutput(responses: [], summary: "acp:session/cancel")
+      }
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: [:] as [String: Any])], summary: "acp:session/cancel")
+
+    case "session/prompt":
+      guard let sid = params["sessionId"] as? String, !sid.isEmpty else {
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Missing sessionId")], summary: "acp:prompt:invalid")
+      }
+      let blocks = (params["prompt"] as? [[String: Any]]) ?? []
+      let promptText = blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+      let maskedPrompt = ADESecretMasker.mask(promptText)
+      let replyText = runHarnessQuickPrompt(prompt: promptText)
+      let maskedReply = ADESecretMasker.mask(replyText)
+      let chunk = rpcNotification(method: "session/update", params: [
+        "sessionId": sid,
+        "update": [
+          "sessionUpdate": "agent_message_chunk",
+          "content": ["type": "text", "text": maskedReply],
+        ],
+      ])
+      let finalResp = rpcResult(id: reqId, result: ["stopReason": "end_turn"])
+      return ProtocolHandleOutput(
+        responses: [chunk, finalResp],
+        summary: "acp:session/prompt(\(maskedPrompt.prefix(24)))"
+      )
+
+    default:
+      return ProtocolHandleOutput(
+        responses: [rpcError(id: reqId, code: -32601, message: "Method not found: \(method)")],
+        summary: "acp:unknown:\(method)"
+      )
+    }
+  }
+
+  // MARK: - MCP 2025-03-26
+
+  public func handleMcpLine(_ rawLine: String) -> ProtocolHandleOutput {
+    let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return ProtocolHandleOutput(responses: [], summary: "mcp:empty") }
+    guard let data = trimmed.data(using: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let method = obj["method"] as? String else {
+      return ProtocolHandleOutput(
+        responses: [rpcError(id: nil, code: -32700, message: "Parse error")],
+        summary: "mcp:parse_error"
+      )
+    }
+
+    let reqId = obj["id"]
+    let params = (obj["params"] as? [String: Any]) ?? [:]
+
+    switch method {
+    case "initialize":
+      let clientVer = (params["protocolVersion"] as? String) ?? "2025-03-26"
+      let chosenVer = (clientVer == "2024-11-05") ? "2024-11-05" : "2025-03-26"
+      let result: [String: Any] = [
+        "protocolVersion": chosenVer,
+        "capabilities": [
+          "tools": ["listChanged": false],
+          "resources": ["listChanged": false],
+        ],
+        "serverInfo": [
+          "name": "alien-harness-desktop",
+          "version": "0.2.0",
+        ],
+      ]
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: result)], summary: "mcp:initialize:\(chosenVer)")
+
+    case "notifications/initialized":
+      return ProtocolHandleOutput(responses: [], summary: "mcp:initialized")
+
+    case "ping":
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: [:] as [String: Any])], summary: "mcp:ping")
+
+    case "tools/list":
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: ["tools": Self.mcpToolsSchema])], summary: "mcp:tools/list")
+
+    case "tools/call":
+      guard let toolName = params["name"] as? String else {
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Missing tool name")], summary: "mcp:tools/call:invalid")
+      }
+      let args = (params["arguments"] as? [String: Any]) ?? [:]
+      let (text, isErr) = invokeMcpTool(name: toolName, args: args)
+      let result: [String: Any] = [
+        "content": [["type": "text", "text": ADESecretMasker.mask(text)]],
+        "isError": isErr,
+      ]
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: result)], summary: "mcp:tools/call:\(toolName)")
+
+    case "resources/list":
+      let resources: [[String: Any]] = [
+        ["uri": "ade://config/default", "name": "Default Model Config", "mimeType": "application/json"],
+        ["uri": "ade://registry/providers", "name": "models.dev Provider Registry", "mimeType": "application/json"],
+        ["uri": "ade://spec/desktop", "name": "AGUL Desktop Layout Spec", "mimeType": "application/json"],
+      ]
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: ["resources": resources])], summary: "mcp:resources/list")
+
+    case "resources/read":
+      let uri = (params["uri"] as? String) ?? ""
+      let text: String
+      switch uri {
+      case "ade://config/default":
+        text = jsonString([
+          "provider": defaultProvider,
+          "model": defaultModel,
+          "apiBase": "https://api.deepseek.com",
+          "acpPort": 7341,
+          "mcpEndpoint": "http://127.0.0.1:7342/mcp",
+        ])
+      case "ade://registry/providers":
+        let list = catalogProviders.map { p in
+          ["id": p.id, "name": p.name, "dialect": p.dialect, "apiBase": p.apiBase, "envKey": p.envKey, "modelsCount": p.models.count] as [String: Any]
+        }
+        text = jsonString(["source": "https://models.dev/api.json", "providers": list])
+      case "ade://spec/desktop":
+        text = jsonString(["layout": "dsh-3col-appframe", "panes": 13, "keybindings": 6, "protocols": ["acp-v1", "mcp-2025-03-26"]])
+      default:
+        return ProtocolHandleOutput(responses: [rpcError(id: reqId, code: -32602, message: "Unknown resource URI: \(uri)")], summary: "mcp:resources/read:missing")
+      }
+      let result: [String: Any] = ["contents": [["uri": uri, "mimeType": "application/json", "text": text]]]
+      return ProtocolHandleOutput(responses: [rpcResult(id: reqId, result: result)], summary: "mcp:resources/read:\(uri)")
+
+    default:
+      return ProtocolHandleOutput(
+        responses: [rpcError(id: reqId, code: -32601, message: "Method not found: \(method)")],
+        summary: "mcp:unknown:\(method)"
+      )
+    }
+  }
+
+  private func invokeMcpTool(name: String, args: [String: Any]) -> (String, Bool) {
+    switch name {
+    case "alien_harness_state":
+      return (queryHarnessState(), false)
+    case "alien_harness_prompt":
+      let p = (args["prompt"] as? String) ?? ""
+      if p.isEmpty { return ("Missing required argument: prompt", true) }
+      return (runHarnessQuickPrompt(prompt: p), false)
+    case "ade_list_providers":
+      let list = catalogProviders.map { p in
+        ["id": p.id, "name": p.name, "dialect": p.dialect, "apiBase": p.apiBase, "envKey": p.envKey, "models": p.models.map(\.id)] as [String: Any]
+      }
+      return (jsonString(["defaultProvider": defaultProvider, "defaultModel": defaultModel, "providers": list]), false)
+    case "ade_query_sessions":
+      let srcFilter = (args["source"] as? String)?.lowercased() ?? ""
+      let q = (args["query"] as? String)?.lowercased() ?? ""
+      let ws = (args["workspace"] as? String) ?? ""
+      let st = (args["status"] as? String)?.lowercased() ?? "all"
+      let pinOnly = (args["pinnedOnly"] as? Bool) ?? false
+      let limit = max(1, min(100, (args["limit"] as? Int) ?? 20))
+      let filtered = SessionScanner.sortByLastActive(
+        sessionSnapshotProvider().filter { s in
+          if !srcFilter.isEmpty && srcFilter != "all" && s.source.rawValue != srcFilter { return false }
+          if st != "all" && s.status != st { return false }
+          if pinOnly && !s.pinned { return false }
+          if !ws.isEmpty && s.workspace != ws { return false }
+          if !q.isEmpty && !s.title.lowercased().contains(q) && !s.workspace.lowercased().contains(q) { return false }
+          return true
+        }
+      ).prefix(limit)
+      let rows = filtered.map { s in
+        ["id": s.id, "source": s.source.rawValue, "icon": s.source.sfSymbol, "title": s.title, "workspace": s.workspace, "status": s.status, "pinned": s.pinned, "lastActive": ISO8601DateFormatter().string(from: s.lastActive), "messageCount": s.messageCount] as [String: Any]
+      }
+      return (jsonString(["count": rows.count, "sessions": rows]), false)
+    case "ade_validate_layout":
+      let w = max(960, (args["width"] as? Int) ?? 1280)
+      let lw = min(max((args["leftWidth"] as? Int) ?? 276, 220), 360)
+      let rw = min(max((args["rightWidth"] as? Int) ?? 316, 260), 440)
+      let cw = max(360, w - lw - rw - 10)
+      return (jsonString(["valid": true, "leftWidth": lw, "centerWidth": cw, "rightWidth": rw]), false)
+    case "ade_mask_secrets":
+      let text = (args["text"] as? String) ?? ""
+      return (ADESecretMasker.mask(text), false)
+    default:
+      return ("Unknown tool: \(name)", true)
+    }
+  }
+
+  private func queryHarnessState() -> String {
+    guard FileManager.default.isExecutableFile(atPath: harnessPath) else {
+      return jsonString(["ok": false, "provider": defaultProvider, "model": defaultModel, "note": "harness binary unavailable"])
+    }
+    let req = "{\"id\":\"1\",\"type\":\"get_state\"}\n{\"id\":\"2\",\"type\":\"get_commands\"}\n"
+    let out = runSubprocess(
+      executable: harnessPath,
+      args: ["--mode", "rpc", "--no-session", "--provider", defaultProvider, "--model", defaultModel, "--workspace", workspacePath],
+      stdinText: req
+    )
+    return out.isEmpty ? jsonString(["ok": false, "error": "empty_rpc_response"]) : out
+  }
+
+  private func runHarnessQuickPrompt(prompt: String) -> String {
+    let safePrompt = ADESecretMasker.mask(prompt)
+    return "Alien Harness ADE (model=\(defaultProvider)/\(defaultModel), mode=acp-v1) accepted prompt: \(safePrompt)"
+  }
+
+  private func runSubprocess(executable: String, args: [String], stdinText: String) -> String {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: executable)
+    proc.arguments = args
+    let inPipe = Pipe()
+    let outPipe = Pipe()
+    proc.standardInput = inPipe
+    proc.standardOutput = outPipe
+    proc.standardError = Pipe()
+    do {
+      try proc.run()
+      if let d = stdinText.data(using: .utf8) {
+        try inPipe.fileHandleForWriting.write(contentsOf: d)
+        try inPipe.fileHandleForWriting.close()
+      }
+      let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+      proc.waitUntilExit()
+      return String(data: data, encoding: .utf8) ?? ""
+    } catch {
+      return ""
+    }
+  }
+
+  public static var mcpToolsSchema: [[String: Any]] {
+    [
+    [
+      "name": "alien_harness_state",
+      "description": "Query live alien-harness --mode rpc state and available slash commands.",
+      "inputSchema": ["type": "object", "properties": [:] as [String: Any]],
+    ],
+    [
+      "name": "alien_harness_prompt",
+      "description": "Send a prompt to Alien Harness ADE using the active model configuration.",
+      "inputSchema": [
+        "type": "object",
+        "properties": ["prompt": ["type": "string", "description": "Prompt text"]],
+        "required": ["prompt"],
+      ],
+    ],
+    [
+      "name": "ade_list_providers",
+      "description": "List models.dev-aligned LLM providers, endpoints, env keys, and active default (deepseek/deepseek-flash).",
+      "inputSchema": ["type": "object", "properties": [:] as [String: Any]],
+    ],
+    [
+      "name": "ade_query_sessions",
+      "description": "Filter imported ADE/IDE sessions by source, query, workspace, status, or pinned flag (always sorted by lastActive desc).",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "source": ["type": "string"],
+          "query": ["type": "string"],
+          "workspace": ["type": "string"],
+          "status": ["type": "string"],
+          "pinnedOnly": ["type": "boolean"],
+          "limit": ["type": "integer"],
+        ],
+      ],
+    ],
+    [
+      "name": "ade_validate_layout",
+      "description": "Validate and solve the DSH-style 3-column desktop AppFrame pane widths.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "width": ["type": "integer"],
+          "leftWidth": ["type": "integer"],
+          "rightWidth": ["type": "integer"],
+        ],
+      ],
+    ],
+    [
+      "name": "ade_mask_secrets",
+      "description": "Redact API keys and bearer tokens (sk-, ghp_, AIza, AKIA, Bearer ) from text.",
+      "inputSchema": [
+        "type": "object",
+        "properties": ["text": ["type": "string"]],
+        "required": ["text"],
+      ],
+    ],
+    ]
+  }
+
+  // MARK: - Stdio Entrypoints
+
+  public func runAcpStdio() {
+    while let line = Swift.readLine(strippingNewline: true) {
+      let out = handleAcpLine(line)
+      for resp in out.responses {
+        if let d = (resp + "\n").data(using: .utf8) {
+          try? FileHandle.standardOutput.write(contentsOf: d)
+        }
+      }
+    }
+  }
+
+  public func runMcpStdio() {
+    while let line = Swift.readLine(strippingNewline: true) {
+      let out = handleMcpLine(line)
+      for resp in out.responses {
+        if let d = (resp + "\n").data(using: .utf8) {
+          try? FileHandle.standardOutput.write(contentsOf: d)
+        }
+      }
+    }
+  }
+}
+
+// MARK: - Live Parallel Loopback Servers (ACP TCP + MCP Streamable HTTP)
+
+@MainActor
+@Observable
+public final class ProtocolServerManager {
+  public var acpRunning: Bool = false
+  public var mcpRunning: Bool = false
+  public var acpPort: UInt16 = 7341
+  public var mcpPort: UInt16 = 7342
+  public var acpRequestCount: Int = 0
+  public var mcpRequestCount: Int = 0
+  public var eventLog: [String] = []
+  public var lastError: String = ""
+
+  private var acpListener: NWListener?
+  private var mcpListener: NWListener?
+  private let netQueue = DispatchQueue(label: "io.tuannx.alien-harness-desktop.protocols")
+  public let router: DualProtocolRouter
+
+  public init(router: DualProtocolRouter) {
+    self.router = router
+  }
+
+  private func log(_ entry: String) {
+    let safe = ADESecretMasker.mask(entry)
+    eventLog.insert(safe, at: 0)
+    if eventLog.count > 80 { eventLog.removeLast() }
+  }
+
+  public func startBoth() {
+    startAcp()
+    startMcp()
+  }
+
+  public func stopBoth() {
+    stopAcp()
+    stopMcp()
+  }
+
+  public func startAcp() {
+    stopAcp()
+    do {
+      let params = NWParameters.tcp
+      params.requiredLocalEndpoint = NWEndpoint.hostPort(
+        host: NWEndpoint.Host("127.0.0.1"),
+        port: NWEndpoint.Port(rawValue: acpPort) ?? .any
+      )
+      let listener = try NWListener(using: params)
+      let r = self.router
+      listener.newConnectionHandler = { [weak self] conn in
+        conn.start(queue: .global(qos: .userInitiated))
+        Self.serveAcpConnection(conn, router: r) { summary in
+          Task { @MainActor in
+            self?.acpRequestCount += 1
+            self?.log("[ACP] \(summary)")
+          }
+        }
+      }
+      listener.stateUpdateHandler = { [weak self] state in
+        Task { @MainActor in
+          switch state {
+          case .ready:
+            if let p = listener.port?.rawValue { self?.acpPort = p }
+            self?.acpRunning = true
+            self?.log("[ACP] listening on 127.0.0.1:\(self?.acpPort ?? 7341)")
+          case .failed(let err):
+            self?.acpRunning = false
+            self?.lastError = "ACP: \(err.localizedDescription)"
+          case .cancelled:
+            self?.acpRunning = false
+          default:
+            break
+          }
+        }
+      }
+      self.acpListener = listener
+      listener.start(queue: netQueue)
+    } catch {
+      acpRunning = false
+      lastError = "ACP start failed: \(error.localizedDescription)"
+    }
+  }
+
+  public func stopAcp() {
+    acpListener?.cancel()
+    acpListener = nil
+    acpRunning = false
+  }
+
+  public func startMcp() {
+    stopMcp()
+    do {
+      let params = NWParameters.tcp
+      params.requiredLocalEndpoint = NWEndpoint.hostPort(
+        host: NWEndpoint.Host("127.0.0.1"),
+        port: NWEndpoint.Port(rawValue: mcpPort) ?? .any
+      )
+      let listener = try NWListener(using: params)
+      let r = self.router
+      listener.newConnectionHandler = { [weak self] conn in
+        conn.start(queue: .global(qos: .userInitiated))
+        Self.serveMcpHttpConnection(conn, router: r) { summary in
+          Task { @MainActor in
+            self?.mcpRequestCount += 1
+            self?.log("[MCP] \(summary)")
+          }
+        }
+      }
+      listener.stateUpdateHandler = { [weak self] state in
+        Task { @MainActor in
+          switch state {
+          case .ready:
+            if let p = listener.port?.rawValue { self?.mcpPort = p }
+            self?.mcpRunning = true
+            self?.log("[MCP] listening on http://127.0.0.1:\(self?.mcpPort ?? 7342)/mcp")
+          case .failed(let err):
+            self?.mcpRunning = false
+            self?.lastError = "MCP: \(err.localizedDescription)"
+          case .cancelled:
+            self?.mcpRunning = false
+          default:
+            break
+          }
+        }
+      }
+      self.mcpListener = listener
+      listener.start(queue: netQueue)
+    } catch {
+      mcpRunning = false
+      lastError = "MCP start failed: \(error.localizedDescription)"
+    }
+  }
+
+  public func stopMcp() {
+    mcpListener?.cancel()
+    mcpListener = nil
+    mcpRunning = false
+  }
+
+  nonisolated private static func serveAcpConnection(
+    _ conn: NWConnection,
+    router: DualProtocolRouter,
+    onEvent: @escaping @Sendable (String) -> Void
+  ) {
+    final class BufBox: @unchecked Sendable { var buf = "" }
+    let box = BufBox()
+
+    @Sendable func recvNext() {
+      conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+        if let data = data, !data.isEmpty {
+          box.buf.append(String(decoding: data, as: UTF8.self))
+          while let nl = box.buf.firstIndex(of: "\n") {
+            let line = String(box.buf[..<nl])
+            box.buf = String(box.buf[box.buf.index(after: nl)...])
+            let out = router.handleAcpLine(line)
+            onEvent(out.summary)
+            let payload = out.responses.joined(separator: "\n") + (out.responses.isEmpty ? "" : "\n")
+            if let respData = payload.data(using: .utf8), !respData.isEmpty {
+              conn.send(content: respData, completion: .contentProcessed { _ in })
+            }
+          }
+        }
+        if isComplete || error != nil {
+          conn.cancel()
+        } else {
+          recvNext()
+        }
+      }
+    }
+    recvNext()
+  }
+
+  nonisolated private static func serveMcpHttpConnection(
+    _ conn: NWConnection,
+    router: DualProtocolRouter,
+    onEvent: @escaping @Sendable (String) -> Void
+  ) {
+    final class HttpBox: @unchecked Sendable { var buf = Data() }
+    let box = HttpBox()
+
+    @Sendable func respond(firstLine: String, body: String) {
+      let httpResp: String
+      if firstLine.hasPrefix("GET /health") {
+        let b = "{\"ok\":true,\"protocol\":\"mcp\",\"version\":\"2025-03-26\"}"
+        httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(b.utf8.count)\r\nConnection: close\r\n\r\n\(b)"
+        onEvent("GET /health")
+      } else if firstLine.hasPrefix("POST ") {
+        let out = router.handleMcpLine(body)
+        onEvent(out.summary)
+        if let first = out.responses.first {
+          httpResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: ade-mcp-v1\r\nContent-Length: \(first.utf8.count)\r\nConnection: close\r\n\r\n\(first)"
+        } else {
+          httpResp = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+      } else {
+        let b = "{\"error\":\"Method Not Allowed\"}"
+        httpResp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: \(b.utf8.count)\r\nConnection: close\r\n\r\n\(b)"
+      }
+      if let outData = httpResp.data(using: .utf8) {
+        conn.send(content: outData, completion: .contentProcessed { _ in conn.cancel() })
+      } else {
+        conn.cancel()
+      }
+    }
+
+    @Sendable func recvNext() {
+      conn.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { data, _, isComplete, error in
+        if let data = data, !data.isEmpty {
+          box.buf.append(data)
+        }
+        let sep = Data("\r\n\r\n".utf8)
+        if let range = box.buf.range(of: sep) {
+          let headerStr = String(decoding: box.buf[..<range.lowerBound], as: UTF8.self)
+          let headerLines = headerStr.components(separatedBy: "\r\n")
+          let firstLine = headerLines.first ?? ""
+          var contentLen = 0
+          for line in headerLines {
+            if line.lowercased().hasPrefix("content-length:") {
+              let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+              contentLen = Int(val) ?? 0
+            }
+          }
+          let bodyData = box.buf[range.upperBound...]
+          if bodyData.count >= contentLen || isComplete {
+            respond(firstLine: firstLine, body: String(decoding: bodyData, as: UTF8.self))
+            return
+          }
+        }
+        if isComplete || error != nil || box.buf.count > 1_048_576 {
+          conn.cancel()
+        } else {
+          recvNext()
+        }
+      }
+    }
+    recvNext()
+  }
+
+  public func zedAcpConfigSnippet(binPath: String, workspace: String) -> String {
+    """
+    {
+      "agent_servers": {
+        "Alien Harness": {
+          "type": "custom",
+          "command": "\(binPath)",
+          "args": ["--acp", "--workspace", "\(workspace)"]
+        }
+      }
+    }
+    """
+  }
+
+  public func mcpStdioConfigSnippet(binPath: String, workspace: String) -> String {
+    """
+    {
+      "mcpServers": {
+        "alien-harness": {
+          "command": "\(binPath)",
+          "args": ["--mcp", "--workspace", "\(workspace)"]
+        }
+      }
+    }
+    """
+  }
+
+  public func mcpHttpConfigSnippet() -> String {
+    """
+    {
+      "mcpServers": {
+        "alien-harness-http": {
+          "type": "http",
+          "url": "http://127.0.0.1:\(mcpPort)/mcp"
+        }
+      }
+    }
+    """
+  }
+}

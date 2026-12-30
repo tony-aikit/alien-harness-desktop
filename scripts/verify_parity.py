@@ -39,6 +39,7 @@ PLUGINS = [
     "plugin_registry",
     "model_registry",
     "session_sync",
+    "protocol_gateway",
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -193,6 +194,10 @@ def check_runtime_and_budgets() -> None:
     if rc4 != 0:
         fail(f"swift AlienHarnessADE --smoke-import failed (rc={rc4})")
 
+    rc5, ms5, rss5 = measure_rss([str(swift_bin), "--smoke-protocols", "--harness", str(HARNESS_BIN), "--workspace", str(ROOT)])
+    if rc5 != 0:
+        fail(f"swift AlienHarnessADE --smoke-protocols failed (rc={rc5})")
+
     print(
         f"[PASS] runtime & RPC parity:\n"
         f"  alien-harness-desktop binary: {cli.stat().st_size:,} B\n"
@@ -201,7 +206,8 @@ def check_runtime_and_budgets() -> None:
         f"  cli --check-spec:             {ms1:.1f} ms | peak RSS {rss1:.2f} MiB\n"
         f"  cli --rpc-smoke (live RPC):   {ms2:.1f} ms | peak RSS {rss2:.2f} MiB\n"
         f"  AlienHarnessADE --smoke-rpc:  {ms3:.1f} ms | peak RSS {rss3:.2f} MiB\n"
-        f"  AlienHarnessADE --smoke-imp:  {ms4:.1f} ms | peak RSS {rss4:.2f} MiB"
+        f"  AlienHarnessADE --smoke-imp:  {ms4:.1f} ms | peak RSS {rss4:.2f} MiB\n"
+        f"  AlienHarnessADE --smoke-pro:  {ms5:.1f} ms | peak RSS {rss5:.2f} MiB"
     )
 
 

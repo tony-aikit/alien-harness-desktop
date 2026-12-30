@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import SwiftUI
 import AlienHarnessADECore
 
@@ -10,6 +11,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   private let vm: ADEViewModel
   private let catalog: ModelCatalogStore
   private let sessionStore: SessionStore
+  private let protocols: ProtocolServerManager
   private let harnessPath: String?
   private let verifyWindow: Bool
   private let snapshotPath: String?
@@ -19,6 +21,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     vm: ADEViewModel,
     catalog: ModelCatalogStore,
     sessionStore: SessionStore,
+    protocols: ProtocolServerManager,
     harnessPath: String?,
     verifyWindow: Bool,
     snapshotPath: String? = nil
@@ -27,6 +30,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     self.vm = vm
     self.catalog = catalog
     self.sessionStore = sessionStore
+    self.protocols = protocols
     self.harnessPath = harnessPath
     self.verifyWindow = verifyWindow
     self.snapshotPath = snapshotPath
@@ -91,6 +95,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     Task { @MainActor in
       await store.syncAllSources()
     }
+    protocols.startBoth()
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -98,6 +103,7 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    protocols.stopBoth()
     client.disconnect()
   }
 
@@ -112,7 +118,13 @@ final class ADEAppDelegate: NSObject, NSApplicationDelegate {
     win.title = "Alien Harness ADE"
     win.minSize = NSSize(width: 960, height: 600)
     win.contentViewController = NSHostingController(
-      rootView: ADEDesktopView(client: client, vm: vm, catalog: catalog, sessionStore: sessionStore)
+      rootView: ADEDesktopView(
+        client: client,
+        vm: vm,
+        catalog: catalog,
+        sessionStore: sessionStore,
+        protocols: protocols
+      )
     )
     win.setContentSize(NSSize(width: 1280, height: 820))
     win.isReleasedWhenClosed = false
@@ -158,6 +170,51 @@ enum AlienHarnessADEntry {
       exit(exitCode)
     }
 
+    if args.contains("--acp") {
+      let harness = explicitHarness ?? defaultHarness
+      let prov = flagValue("--provider", in: args) ?? "deepseek"
+      let mod = flagValue("--model", in: args) ?? "deepseek-flash"
+      let router = DualProtocolRouter(
+        harnessPath: harness,
+        workspacePath: workspace,
+        defaultProvider: prov,
+        defaultModel: mod
+      )
+      router.runAcpStdio()
+      exit(0)
+    }
+
+    if args.contains("--mcp") {
+      let harness = explicitHarness ?? defaultHarness
+      let prov = flagValue("--provider", in: args) ?? "deepseek"
+      let mod = flagValue("--model", in: args) ?? "deepseek-flash"
+      let providers = MainActor.assumeIsolated { ModelCatalogStore(workspacePath: workspace).providers }
+      let router = DualProtocolRouter(
+        harnessPath: harness,
+        workspacePath: workspace,
+        catalogProviders: providers,
+        defaultProvider: prov,
+        defaultModel: mod
+      )
+      router.runMcpStdio()
+      exit(0)
+    }
+
+    if args.contains("--smoke-protocols") {
+      let harness = explicitHarness ?? defaultHarness
+      let sem = DispatchSemaphore(value: 0)
+      final class CodeBox: @unchecked Sendable { var code: Int32 = 1 }
+      let box = CodeBox()
+      Task { @MainActor in
+        box.code = await runSmokeProtocols(harnessPath: harness, workspace: workspace)
+        sem.signal()
+      }
+      while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+      }
+      exit(box.code)
+    }
+
     if args.contains("--smoke-import") {
       let sem = DispatchSemaphore(value: 0)
       final class CodeBox: @unchecked Sendable { var code: Int32 = 1 }
@@ -192,11 +249,23 @@ enum AlienHarnessADEntry {
       client.apiKeyEnv = catalog.config.apiKeyEnv
       let vm = ADEViewModel()
       let sessionStore = SessionStore()
+      let router = DualProtocolRouter(
+        harnessPath: harness ?? defaultHarness,
+        workspacePath: workspace,
+        catalogProviders: catalog.providers,
+        defaultProvider: catalog.config.provider,
+        defaultModel: catalog.config.model,
+        sessionSnapshotProvider: {
+          MainActor.assumeIsolated { sessionStore.sessions }
+        }
+      )
+      let protocols = ProtocolServerManager(router: router)
       let delegate = ADEAppDelegate(
         client: client,
         vm: vm,
         catalog: catalog,
         sessionStore: sessionStore,
+        protocols: protocols,
         harnessPath: harness,
         verifyWindow: verifyWin,
         snapshotPath: snapshotPath
@@ -216,6 +285,134 @@ enum AlienHarnessADEntry {
       }
     }
     return true
+  }
+
+  @MainActor
+  private static func runSmokeProtocols(harnessPath: String, workspace: String) async -> Int32 {
+    let router = DualProtocolRouter(
+      harnessPath: harnessPath,
+      workspacePath: workspace,
+      catalogProviders: ModelCatalogStore.builtinDefaults,
+      defaultProvider: "deepseek",
+      defaultModel: "deepseek-flash"
+    )
+
+    // 1. Router ACP v1 lifecycle
+    let acpInit = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}")
+    let acpNew = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"\(workspace)\"}}")
+    let acpUnk = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/x\"}")
+    let acpPrompt = router.handleAcpLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hello sk-1234567890\"}]}}")
+    let acpRouterOk = (acpInit.responses.first?.contains("\"protocolVersion\":1") == true)
+      && (acpNew.responses.first?.contains("deepseek/deepseek-flash") == true)
+      && (acpUnk.responses.first?.contains("-32601") == true)
+      && (acpPrompt.responses.count == 2)
+      && (acpPrompt.responses.first?.contains("sk-1234567890") == false)
+
+    // 2. Router MCP 2025-03-26 lifecycle
+    let mcpInit = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}")
+    let mcpPing = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+    let mcpTools = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}")
+    let mcpCallMask = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_mask_secrets\",\"arguments\":{\"text\":\"key=sk-1234567890\"}}}")
+    let mcpCallProv = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"ade_list_providers\",\"arguments\":{}}}")
+    let mcpResList = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/list\"}")
+    let mcpResRead = router.handleMcpLine("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"ade://config/default\"}}")
+    let mcpRouterOk = (mcpInit.responses.first?.contains("\"2025-03-26\"") == true)
+      && (mcpPing.responses.first?.contains("\"result\":{}") == true)
+      && (mcpTools.responses.first?.contains("ade_query_sessions") == true)
+      && (mcpCallMask.responses.first?.contains("[REDACTED]") == true)
+      && (mcpCallProv.responses.first?.contains("deepseek-flash") == true)
+      && (mcpResList.responses.first?.contains("ade://config/default") == true)
+      && (mcpResRead.responses.first?.contains("deepseek-flash") == true)
+
+    // 3. Parallel live loopback servers (ACP TCP + MCP Streamable HTTP)
+    let mgr = ProtocolServerManager(router: router)
+    mgr.acpPort = 17341
+    mgr.mcpPort = 17342
+    mgr.startBoth()
+    for _ in 0..<40 {
+      if mgr.acpRunning && mgr.mcpRunning { break }
+      try? await Task.sleep(nanoseconds: 25_000_000)
+    }
+
+    var tcpOk = false
+    var httpOk = false
+    if mgr.acpRunning && mgr.mcpRunning {
+      let acpPort = mgr.acpPort
+      let mcpPort = mgr.mcpPort
+      async let tcpTask: Bool = {
+        await withCheckedContinuation { cont in
+          let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: acpPort)!, using: .tcp)
+          conn.start(queue: .global())
+          let req = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n"
+          conn.send(content: req.data(using: .utf8), completion: .contentProcessed { _ in
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+              let txt = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+              conn.cancel()
+              cont.resume(returning: txt.contains("\"protocolVersion\":1"))
+            }
+          })
+        }
+      }()
+
+      async let httpTask: Bool = {
+        guard let url = URL(string: "http://127.0.0.1:\(mcpPort)/mcp") else { return false }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"tools/list\"}".data(using: .utf8)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              http.statusCode == 200 else { return false }
+        let body = String(decoding: data, as: UTF8.self)
+        return body.contains("alien_harness_state") && body.contains("ade_query_sessions")
+      }()
+
+      tcpOk = await tcpTask
+      httpOk = await httpTask
+    }
+    mgr.stopBoth()
+
+    // 4. Live alien-harness --mode acp handshake
+    var harnessAcpOk = false
+    if FileManager.default.isExecutableFile(atPath: harnessPath) {
+      let proc = Process()
+      proc.executableURL = URL(fileURLWithPath: harnessPath)
+      proc.arguments = ["--mode", "acp", "--no-session", "--provider", "deepseek", "--model", "deepseek-flash", "--workspace", workspace]
+      let inPipe = Pipe()
+      let outPipe = Pipe()
+      proc.standardInput = inPipe
+      proc.standardOutput = outPipe
+      proc.standardError = Pipe()
+      do {
+        try proc.run()
+        let req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"\(workspace)\",\"mcpServers\":[]}}\n"
+        if let d = req.data(using: .utf8) {
+          try inPipe.fileHandleForWriting.write(contentsOf: d)
+          try inPipe.fileHandleForWriting.close()
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let txt = String(decoding: data, as: UTF8.self)
+        harnessAcpOk = txt.contains("\"protocolVersion\":1") && txt.contains("deepseek/deepseek-flash")
+      } catch {}
+    }
+
+    let ok = acpRouterOk && mcpRouterOk && tcpOk && httpOk && harnessAcpOk
+    let summary: [String: Any] = [
+      "ok": ok,
+      "acpRouterOk": acpRouterOk,
+      "mcpRouterOk": mcpRouterOk,
+      "liveAcpTcpOk": tcpOk,
+      "liveMcpHttpOk": httpOk,
+      "liveHarnessAcpOk": harnessAcpOk,
+      "mcpToolCount": DualProtocolRouter.mcpToolsSchema.count,
+      "loopbackOnly": true,
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
+       let s = String(data: data, encoding: .utf8) {
+      print(s)
+    }
+    return ok ? 0 : 1
   }
 
   @MainActor
