@@ -330,9 +330,13 @@ public enum SessionScanner {
         let stepType = (obj["type"] as? String)?.uppercased() ?? ""
         let content = ((obj["content"] as? String) ?? (obj["response"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let thinking = ((obj["thinking"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        // Skip noisy pure tool-output GENERIC steps unless they are the only assistant response text
+        // Skip noisy pure tool-output GENERIC steps (raw command telemetry, not chat turns)
         if content.isEmpty && thinking.isEmpty { return nil }
-        if stepType == "GENERIC" && content.count < 8 && thinking.isEmpty { return nil }
+        if stepType == "GENERIC" {
+          if thinking.isEmpty && (content.hasPrefix("Created At:") || content.hasPrefix("Command exited with code ") || content.count < 8) {
+            return nil
+          }
+        }
         return ImportedChatMessage(
           role: "assistant",
           content: ADESecretMasker.mask(capText(content)),
@@ -630,7 +634,7 @@ public enum SessionScanner {
       guard hasTranscript || hasMeta else { continue }
 
       let target = hasTranscript ? transcript : metaFile
-      let head = readBoundedString(url: target, limit: 32_768)
+      let head = readBoundedString(url: target, limit: 65_536)
       let meta = extractJsonMetadata(from: head, fallbackTitle: "Antigravity \(sid.prefix(8))", fallbackWorkspace: "antigravity")
       var finalTitle = meta.title
       var finalWs = meta.workspace
@@ -645,6 +649,19 @@ public enum SessionScanner {
         if let st = sMeta.status { finalStatus = st }
         if sMeta.pinned { finalPinned = true }
         if finalDate == nil { finalDate = sMeta.lastActive }
+      }
+      if finalTitle.hasPrefix("Antigravity ") && hasTranscript {
+        let tmpSess = ImportedSession(
+          id: sid, title: finalTitle, source: .antigravity, workspace: finalWs,
+          model: meta.model, status: "active", pinned: false, lastActive: Date(),
+          messageCount: 1, originPath: target.path, preview: ""
+        )
+        let sample = loadMessages(for: tmpSess, maxMessages: 12)
+        if let u = sample.first(where: { $0.role == "user" && !$0.content.isEmpty }) {
+          finalTitle = titleFromText(u.content, fallback: finalTitle)
+        } else if let a = sample.first(where: { $0.role == "assistant" && !$0.content.isEmpty }) {
+          finalTitle = titleFromText(a.content, fallback: finalTitle)
+        }
       }
       let mtime = max(fileMtime(dir), fileMtime(target))
       let effDate = finalDate ?? mtime
