@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
-  "evaluated_at": "2026-12-31T00:55:29.808Z",
-  "head_sha": "87016f98caccb02d36d04b75a4fd08b885f2f880",
+  "evaluated_at": "2026-12-31T04:02:06.283Z",
+  "head_sha": "c00ba07fd4ce13d3910c09f21df337ed01b7af2f",
   "rubric_a": {
     "name": "Rubric A (7-Axis Pure-Alien, Doctrine & Self-Dogfooding Vitals)",
     "scale_max": 10,
@@ -24,7 +24,7 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "aln_count": 39,
+              "aln_count": 42,
               "non_ascii": [],
               "over_3000_loc": [],
               "over_150_fn": [],
@@ -52,7 +52,7 @@
             "evidence": {
               "status": "measured",
               "passed": true,
-              "modules": 18
+              "modules": 20
             }
           },
           {
@@ -65,7 +65,7 @@
             "evidence": {
               "status": "measured",
               "passed": true,
-              "suites": 17
+              "suites": 18
             }
           },
           {
@@ -92,8 +92,8 @@
                   "plugin": "automation_scheduler",
                   "score_bps": 10000,
                   "unviable": 0,
-                  "total": 34,
-                  "killed": 31
+                  "total": 40,
+                  "killed": 37
                 },
                 {
                   "plugin": "chunked_list",
@@ -227,7 +227,7 @@
             "passed": true,
             "evidence": {
               "kernel_smoke_ok": true,
-              "output": "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=22/22"
+              "output": "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=24/24"
             }
           },
           {
@@ -525,7 +525,7 @@
             "passed": true,
             "evidence": {
               "binary": "alien-harness-desktop.exe",
-              "size_bytes": 712704,
+              "size_bytes": 767488,
               "check_spec": true,
               "kernel_smoke": true
             }
@@ -549,8 +549,8 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "elapsed_us": 2397,
-              "output": "[PASS] bench: iters=10000 elapsed_us=2397 checksum=3639950"
+              "elapsed_us": 2333,
+              "output": "[PASS] bench: iters=10000 elapsed_us=2333 checksum=3639950"
             }
           },
           {
