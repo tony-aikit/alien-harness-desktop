@@ -7,6 +7,7 @@
 (import rpc_runtime :as rr)
 (import protocol_router :as prg)
 (import surface_planner :as spl)
+(import win_touch_emit :as wte)
 (import agul_kernel :as ak)
 (import action_cards :as ac)
 (import chunked_list :as cl)
@@ -307,19 +308,42 @@
         1))))
 
 ;; Emit Pure-Alien AGUL surface IR module to out-path (zero Node/TS).
-(def- cmd-emit-ir ((out-path str)) -> i64 (!io !fs)
-  (let* ((panes (spl/default-ade-panes))
+(def- cmd-emit-ir ((args (list str))) -> i64 (!io !fs)
+  (let* ((out-path (opt-val args "--emit-ir" "src/ade/ade_surface_ir.aln"))
+         (target (opt-val args "--target" "alien-touch-macos"))
+         (mod-name (if (equal target "alien-touch-windows")
+                     "alien_harness_desktop_windows"
+                     "alien_harness_desktop"))
+         (panes (spl/default-ade-panes))
          (binds (spl/default-ade-keybinds))
-         (ir (spl/emit-surface-ir-aln "alien_harness_desktop" "Alien Harness ADE"
-                                      "alien-touch-macos" "alien-harness" panes binds)))
-    (write-file out-path ir)
-    (print (cat "[PASS] emit-ir: " out-path " (" (str (len ir)) " bytes, pure-alien)"))
-    0))
+         (ir (spl/emit-surface-ir-aln mod-name "Alien Harness ADE"
+                                      target "alien-harness" panes binds)))
+    (if (not (spl/valid-desktop-target-p target))
+      (progn (print-err (cat "[FAIL] emit-ir: invalid target=" target)) 1)
+      (progn
+        (write-file out-path ir)
+        (print (cat "[PASS] emit-ir: " out-path " target=" target " (" (str (len ir)) " bytes, pure-alien)"))
+        0))))
 
-;; Verify all 22 Pure-Alien AGUL Desktop JSONL kernel ops.
+;; Emit Pure-Alien AGUL + AlienTouch Windows WPF C# 5 source (zero Node/TS).
+(def- cmd-emit-win-ui ((args (list str))) -> i64 (!io !fs)
+  (let* ((out-path (opt-val args "--emit-win-ui" "windows/AlienHarnessADE/Generated/AlienHarnessADETouchGenerated.cs"))
+         (target (opt-val args "--target" "alien-touch-windows"))
+         (panes (spl/default-ade-panes))
+         (binds (spl/default-ade-keybinds))
+         (cs (wte/emit-win-touch-cs "AlienHarnessADETouch" "Alien Harness ADE"
+                                    target "alien-harness" panes binds)))
+    (if (not (wte/valid-win-target-p target))
+      (progn (print-err (cat "[FAIL] emit-win-ui: invalid target=" target)) 1)
+      (progn
+        (write-file out-path cs)
+        (print (cat "[PASS] emit-win-ui: " out-path " target=" target " (" (str (len cs)) " bytes, pure-alien)"))
+        0))))
+
+;; Verify all 24 Pure-Alien AGUL Desktop JSONL kernel ops.
 (def- cmd-kernel-smoke () -> i64 !io
   (if (ak/run-kernel-self-check)
-    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=22/22") 0)
+    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=24/24") 0)
     (progn (print-err "[FAIL] kernel-smoke failed") 1)))
 
 ;; Run built-in default Repo Maintainer self-dogfooding audit (dry-run by default).
@@ -368,18 +392,19 @@
                 ",\"plugins\":" (str (len plugins))
                 ",\"providers\":" (str (len providers))
                 ",\"localDefault\":" (js/json-quote-str (cat (mr/default-local-provider-id) "/" (mr/default-local-model-id)))
-                ",\"repoMaintainerEnabled\":true,\"kernelOps\":22,\"leafPlugins\":13"
+                ",\"repoMaintainerEnabled\":true,\"kernelOps\":24,\"leafPlugins\":13,\"windowsTarget\":\"alien-touch-windows\""
                 ",\"kernelOk\":" (if kern-ok "true" "false")
                 ",\"leafOk\":" (if leaf-ok "true" "false") "}"))
     (if (and kern-ok leaf-ok) 0 1)))
 
-;; CLI entrypoint dispatching desktop, kernel, RPC/ACP, bench, and Repo Maintainer commands.
+;; CLI entrypoint dispatching desktop, kernel, RPC/ACP, bench, Windows UI emit, and Repo Maintainer commands.
 (def xa-cli-main () -> i64 (!io !fs !exec)
   (let ((args (get-args)))
     (cond
       ((has-flag? args "--serve-kernel") (ak/serve-kernel-stdio))
       ((has-flag? args "--kernel-smoke") (cmd-kernel-smoke))
-      ((has-flag? args "--emit-ir") (cmd-emit-ir (opt-val args "--emit-ir" "src/ade/ade_surface_ir.aln")))
+      ((has-flag? args "--emit-ir") (cmd-emit-ir args))
+      ((has-flag? args "--emit-win-ui") (cmd-emit-win-ui args))
       ((has-flag? args "--check-spec") (cmd-check-spec))
       ((has-flag? args "--rpc-smoke") (cmd-rpc-smoke args))
       ((has-flag? args "--acp-smoke") (cmd-acp-smoke args))
@@ -387,5 +412,5 @@
       ((has-flag? args "--vitals-report") (cmd-vitals-report))
       ((has-flag? args "--bench") (cmd-bench))
       (t (progn
-           (print "Usage: alien-harness-desktop [--check-spec | --emit-ir <out.aln> | --serve-kernel | --kernel-smoke | --rpc-smoke | --acp-smoke | --maintain-self | --vitals-report | --bench]")
+           (print "Usage: alien-harness-desktop [--check-spec | --emit-ir <out.aln> [--target <t>] | --emit-win-ui <out.cs> | --serve-kernel | --kernel-smoke | --rpc-smoke | --acp-smoke | --maintain-self | --vitals-report | --bench]")
            0)))))

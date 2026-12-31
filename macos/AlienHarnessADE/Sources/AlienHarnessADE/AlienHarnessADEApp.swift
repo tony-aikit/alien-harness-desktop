@@ -817,6 +817,20 @@ enum AlienHarnessADEntry {
       }
       let vm = ADEViewModel()
       let sessionStore = SessionStore()
+      automation.getCurrentSessionId = { [weak sessionStore, weak client] in
+        sessionStore?.selectedSessionId ?? (client?.sessionId ?? "")
+      }
+      automation.onTriggerScheduled = { [weak sessionStore, weak client] task, plan in
+        if plan.mode == "fork-from-thread",
+           let curKey = sessionStore?.selectedSessionId,
+           let forked = sessionStore?.forkSession(uniqueKey: curKey) {
+          sessionStore?.selectedSessionId = forked.uniqueKey
+        }
+        if !plan.rpcPrelude.isEmpty {
+          client?.sendPrompt(plan.rpcPrelude)
+        }
+        client?.sendPrompt(task.prompt)
+      }
       if verifyWin && demoChat {
         let activeWs = URL(fileURLWithPath: workspace).lastPathComponent
         let now = Date()

@@ -44,11 +44,18 @@
          (binds (sp/default-ade-keybinds))
          (src (sp/emit-surface-ir-aln "alien_harness_desktop" "Alien Harness ADE"
                                       "alien-touch-macos" "alien-harness" panes binds))
+         (win-src (sp/emit-surface-ir-aln "alien_harness_desktop_windows" "Alien Harness ADE"
+                                          "alien-touch-windows" "alien-harness" panes binds))
          (esc-src (sp/emit-surface-ir-aln "esc" "A\"B\\C\nD" "t" "c"
                                           (list (sp/make-desktoppane "p" "Title" 'chat-thread 1 120 120))
                                           (list (dir/make-keybind 'global "Mod+K" "act"))))
          (bad (sp/emit-surface-ir-aln "bad" "" "t" "c" panes binds)))
-    (and (assert-true (fx>= (string-find src "(module agul_desktop.alien_harness_desktop" 0) 0) "emit-mod")
+    (and (assert-true (sp/valid-desktop-target-p "alien-touch-macos") "target-macos")
+         (assert-true (sp/valid-desktop-target-p "alien-touch-windows") "target-windows")
+         (assert-true (sp/valid-desktop-target-p "alien-touch-web") "target-web")
+         (assert-true (not (sp/valid-desktop-target-p "unknown")) "target-bad")
+         (assert-true (fx>= (string-find src "(module agul_desktop.alien_harness_desktop" 0) 0) "emit-mod")
+         (assert-true (fx>= (string-find win-src "(def app-target () -> str \"alien-touch-windows\")" 0) 0) "emit-win")
          (assert-true (fx>= (string-find src "(def pane-count () -> i64 13)" 0) 0) "emit-13")
          (assert-true (fx>= (string-find src "(def keybind-count () -> i64 6)" 0) 0) "emit-6")
          (assert-true (fx>= (string-find src "((equal chord \"mod+shift+g\") \"pane.focus:codegraph\")" 0) 0) "emit-kb")

@@ -1,0 +1,42 @@
+;;; tests/agul/win_touch_emit_test.aln -- Unit tests for Pure-Alien Windows AGUL Touch emitter.
+
+(import desktop_ir :as dir)
+(import surface_planner :as sp)
+(import win_touch_emit :as wte)
+
+;; Assert condition holds, printing failure label otherwise.
+(def- assert-true ((ok bool) (label str)) -> bool !io
+  (if ok t (progn (print (cat "[FAIL] " label)) nil)))
+
+;; Test target validation, C# escaping, and identifier sanitization.
+(def- test-helpers () -> bool !io
+  (and (assert-true (wte/valid-win-target-p "alien-touch-windows") "win-target-ok")
+       (assert-true (wte/valid-win-target-p "alien-touch-win64") "win64-target-ok")
+       (assert-true (not (wte/valid-win-target-p "alien-touch-macos")) "macos-target-reject")
+       (assert-true (equal (wte/escape-cs-str "A\"B\\C\nD") "A\\\"B\\\\C D") "escape-cs")
+       (assert-true (equal (wte/sanitize-cs-ident "AlienHarnessADETouch") "AlienHarnessADETouch") "ident-clean")
+       (assert-true (equal (wte/sanitize-cs-ident "123-app!") "A123app") "ident-digit-prefix")
+       (assert-true (equal (wte/sanitize-cs-ident "!!!") "AlienTouchApp") "ident-empty-fallback")))
+
+;; Test full C# 5 WPF source generation and error paths.
+(def- test-emit () -> bool !io
+  (let* ((panes (sp/default-ade-panes))
+         (binds (sp/default-ade-keybinds))
+         (cs (wte/emit-win-touch-cs "AlienHarnessADETouch" "Alien Harness ADE"
+                                    "alien-touch-windows" "alien-harness" panes binds))
+         (bad-target (wte/emit-win-touch-cs "App" "Title" "alien-touch-macos" "alien-harness" panes binds))
+         (bad-spec (wte/emit-win-touch-cs "App" "" "alien-touch-windows" "alien-harness" panes binds)))
+    (and (assert-true (fx>= (string-find cs "namespace AlienHarnessADE.Generated" 0) 0) "cs-ns")
+         (assert-true (fx>= (string-find cs "AppTarget = \"alien-touch-windows\"" 0) 0) "cs-target")
+         (assert-true (fx>= (string-find cs "public sealed class AlienHarnessADETouchStore" 0) 0) "cs-store")
+         (assert-true (fx>= (string-find cs "public sealed class AlienHarnessADETouchView : UserControl" 0) 0) "cs-view")
+         (assert-true (fx>= (string-find cs "Sessions & Worktrees" 0) 0) "cs-pane")
+         (assert-true (fx>= (string-find cs "case \"mod+k\": return \"palette.toggle\";" 0) 0) "cs-keybind")
+         (assert-true (equal (sub bad-target 0 11) "// INVALID:") "cs-bad-target")
+         (assert-true (equal (sub bad-spec 0 11) "// INVALID:") "cs-bad-spec"))))
+
+;; Entrypoint executing all win_touch_emit assertions.
+(def xa-cli-main () -> i64 !io
+  (if (and (test-helpers) (test-emit))
+    (progn (print "[PASS] win_touch_emit_test: all assertions passed") 0)
+    (progn (print "[FAIL] win_touch_emit_test") 1)))

@@ -1,0 +1,268 @@
+// windows/AlienHarnessADE/Program.cs -- Entrypoint & headless verification smokes for Windows WPF ADE (C# 5).
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Windows;
+using AlienHarnessADE.Generated;
+
+namespace AlienHarnessADE
+{
+  public static class Program
+  {
+    private static string FlagValue(string[] args, string flag, string fallback)
+    {
+      for (int i = 0; i < args.Length - 1; i++)
+      {
+        if (args[i] == flag) return args[i + 1];
+      }
+      return fallback;
+    }
+
+    private static bool HasFlag(string[] args, string flag)
+    {
+      for (int i = 0; i < args.Length; i++)
+      {
+        if (args[i] == flag) return true;
+      }
+      return false;
+    }
+
+    private static int SmokeKernel(string workspace, string kernelPath)
+    {
+      using (AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath))
+      {
+        if (!kernel.IsPureAlienActive)
+        {
+          Console.Error.WriteLine("[FAIL] smoke-kernel: Pure-Alien AGUL kernel inactive");
+          return 1;
+        }
+        AgulLayoutResult lay = kernel.SolveLayout(1380, 276, 340, true, true);
+        AgulSessionPlan sp = kernel.SchedPlanSession("audit", "fork-from-thread", "sess-main", 1700);
+        AgulMaintVerdict mv = kernel.MaintVerdict(2500, 10000, 9397, 0);
+        Dictionary<string, object> surf = kernel.SurfaceSpec("alien-touch-windows");
+        bool ok = lay.Valid && lay.CenterWidth >= 360
+          && sp.Mode == "fork-from-thread" && sp.RpcPrelude == "/fork"
+          && mv.Verdict == "pass"
+          && surf != null && JsonLite.GetBool(surf, "targetValid", false) && JsonLite.GetInt(surf, "paneCount", 0) == 13;
+        if (!ok)
+        {
+          Console.Error.WriteLine("[FAIL] smoke-kernel: invariant check failed");
+          return 1;
+        }
+        Console.WriteLine("[PASS] win-smoke-kernel: engine=agul-desktop-pure-alien layout=" +
+          lay.LeftWidth + "/" + lay.CenterWidth + "/" + lay.RightWidth +
+          " sched_fork=" + sp.SessionId + " verdict=" + mv.Verdict);
+        return 0;
+      }
+    }
+
+    private static int SmokeTouch()
+    {
+      AlienHarnessADETouchStore st = new AlienHarnessADETouchStore();
+      if (!st.IsDark || st.GoalPct != 67 || st.CardStatusText != "PENDING")
+      {
+        Console.Error.WriteLine("[FAIL] win-smoke-touch: bad initial state");
+        return 1;
+      }
+      st.Update(1, null);  // Dark -> Light
+      st.Update(3, null);  // Mode -> Act
+      st.Update(15, null); // Action Card -> APPROVED
+      st.Update(19, null); // Goal +10% -> 77
+      st.Update(18, "audit vitals");
+      bool ok = !st.IsDark && st.ModeName == "Act" && st.CardStatusText == "APPROVED" &&
+                st.GoalPct == 77 && st.Prompt == "audit vitals" &&
+                AgulSurfaceCatalog.AppTarget == "alien-touch-windows" &&
+                AgulSurfaceCatalog.Panes.Length == 13 &&
+                AgulSurfaceCatalog.ResolveKeybindAction("mod+k") == "palette.toggle";
+      if (!ok)
+      {
+        Console.Error.WriteLine("[FAIL] win-smoke-touch: reducer parity check failed");
+        return 1;
+      }
+      Console.WriteLine("[PASS] win-smoke-touch: target=" + AgulSurfaceCatalog.AppTarget +
+        " panes=" + AgulSurfaceCatalog.Panes.Length + " reducer=ok");
+      return 0;
+    }
+
+    private static int SmokeSchedule(string workspace, string kernelPath)
+    {
+      string tmpCfg = Path.Combine(Path.GetTempPath(), "ade_win_sched_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+      Directory.CreateDirectory(tmpCfg);
+      try
+      {
+        using (AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath))
+        {
+          SessionStore sessions = new SessionStore(workspace, "alien-candle/muse-ember-1.1", tmpCfg);
+          string mainId = sessions.Current.Id;
+          AutomationStore auto = new AutomationStore(kernel, tmpCfg);
+          auto.GetCurrentSessionId = delegate { return sessions.Current.Id; };
+          AgulSessionPlan captured = null;
+          auto.OnTriggerTask = delegate(ADEScheduleTask task, AgulSessionPlan plan)
+          {
+            captured = plan;
+            if (plan.Mode == "fork-from-thread")
+              sessions.ForkSession(plan.ParentId, plan.SessionId, "[Sched] " + task.Title);
+            else if (plan.Mode == "new-session")
+              sessions.CreateNewSession("[Sched] " + task.Title, workspace, "alien-candle/muse-ember-1.1", "", "new-session");
+          };
+          AgulSessionPlan p1 = auto.RunNow("repo-maintainer-self-audit");
+          bool ok = p1 != null && captured != null && p1.Mode == "fork-from-thread" &&
+                    p1.ParentId == mainId && p1.RpcPrelude == "/fork" &&
+                    sessions.Sessions.Count == 2 && sessions.Current.ParentSessionId == mainId;
+          if (!ok)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-schedule: fork-from-thread failed");
+            return 1;
+          }
+          string reason;
+          bool created = auto.CreateTask("Fresh Check", "0 * * * *", "Run /cost", 3600, "new-session", true, out reason);
+          if (!created)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-schedule: create new-session failed: " + reason);
+            return 1;
+          }
+          AgulSessionPlan p2 = auto.RunNow(auto.Tasks[0].Id);
+          if (p2 == null || p2.Mode != "new-session" || p2.RpcPrelude != "/reset" || sessions.Sessions.Count != 3)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-schedule: new-session trigger failed");
+            return 1;
+          }
+          Console.WriteLine("[PASS] win-smoke-schedule: fork_from=" + mainId + " -> " + p1.SessionId +
+            ", new_session=" + p2.SessionId + ", total_sessions=" + sessions.Sessions.Count);
+          return 0;
+        }
+      }
+      finally
+      {
+        try { Directory.Delete(tmpCfg, true); } catch { }
+      }
+    }
+
+    private static int SmokeRpc(string workspace, string kernelPath, string harnessPath)
+    {
+      string bin = HarnessRpcClient.LocateHarnessBinary(workspace, harnessPath);
+      if (string.IsNullOrEmpty(bin))
+      {
+        Console.Error.WriteLine("[FAIL] win-smoke-rpc: harness binary not found");
+        return 1;
+      }
+      using (AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath))
+      using (HarnessRpcClient client = new HarnessRpcClient(workspace, kernel, null))
+      {
+        client.Provider = "alien-candle";
+        client.ModelId = "muse-ember-1.1";
+        if (!client.Connect(bin, null))
+        {
+          Console.Error.WriteLine("[FAIL] win-smoke-rpc: connect failed: " + client.LastError);
+          return 1;
+        }
+        int waited = 0;
+        while (waited < 5000 && (client.SessionId == "disconnected" || client.Commands.Count == 0))
+        {
+          Thread.Sleep(50);
+          waited += 50;
+        }
+        if (client.SessionId == "disconnected" || client.Commands.Count == 0)
+        {
+          Console.Error.WriteLine("[FAIL] win-smoke-rpc: handshake timeout session=" + client.SessionId + " cmds=" + client.Commands.Count);
+          return 1;
+        }
+        Console.WriteLine("[PASS] win-smoke-rpc: session=" + client.SessionId + " cmds=" + client.Commands.Count + " model=" + client.Provider + "/" + client.ModelId);
+        return 0;
+      }
+    }
+
+    private static int VerifyWindow(string workspace, string kernelPath, string harnessPath, string snapshotPath, string leftTab, string rightTab)
+    {
+      string tmpCfg = Path.Combine(Path.GetTempPath(), "ade_win_ui_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+      Directory.CreateDirectory(tmpCfg);
+      try
+      {
+        Application app = new Application();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath);
+        ModelCatalogStore catalog = new ModelCatalogStore(workspace);
+        SessionStore sessions = new SessionStore(workspace, catalog.Active.Label, tmpCfg);
+        AutomationStore auto = new AutomationStore(kernel, tmpCfg);
+        RepoMaintainerStore maint = new RepoMaintainerStore(workspace, kernel);
+        HarnessRpcClient client = new HarnessRpcClient(workspace, kernel, delegate(Action a)
+        {
+          app.Dispatcher.BeginInvoke(a);
+        });
+        MainWindow win = new MainWindow(workspace, harnessPath, kernel, client, sessions, catalog, auto, maint, true);
+        win.WindowStartupLocation = WindowStartupLocation.Manual;
+        win.Left = -3000;
+        win.Top = -3000;
+        win.ShowInTaskbar = false;
+        win.Show();
+        win.ApplyAgulLayout(1380);
+        win.SelectTabs(leftTab, rightTab);
+        if (!string.IsNullOrEmpty(snapshotPath))
+        {
+          win.RenderSnapshotPng(snapshotPath);
+        }
+        AgulLayoutResult lay = win.LastLayout;
+        win.Close();
+        client.Dispose();
+        kernel.Dispose();
+        app.Shutdown();
+        if (lay == null || !lay.Valid || lay.CenterWidth < 360)
+        {
+          Console.Error.WriteLine("[FAIL] win-verify-window: AGUL layout invalid");
+          return 1;
+        }
+        Console.WriteLine("[PASS] win-verify-window: 1380x860 AGUL=" + lay.LeftWidth + "/" + lay.CenterWidth + "/" + lay.RightWidth +
+          (string.IsNullOrEmpty(snapshotPath) ? "" : (" snapshot=" + snapshotPath)));
+        return 0;
+      }
+      finally
+      {
+        try { Directory.Delete(tmpCfg, true); } catch { }
+      }
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+      string workspace = Path.GetFullPath(FlagValue(args, "--workspace", Environment.CurrentDirectory));
+      string kernelPath = FlagValue(args, "--kernel", "");
+      string harnessPath = FlagValue(args, "--harness", "");
+      string snapshotPath = FlagValue(args, "--snapshot", "");
+      string leftTab = FlagValue(args, "--left-tab", "");
+      string rightTab = FlagValue(args, "--right-tab", "");
+
+      if (HasFlag(args, "--smoke-kernel")) return SmokeKernel(workspace, kernelPath);
+      if (HasFlag(args, "--smoke-touch")) return SmokeTouch();
+      if (HasFlag(args, "--smoke-schedule")) return SmokeSchedule(workspace, kernelPath);
+      if (HasFlag(args, "--smoke-rpc")) return SmokeRpc(workspace, kernelPath, harnessPath);
+      if (HasFlag(args, "--verify-window")) return VerifyWindow(workspace, kernelPath, harnessPath, snapshotPath, leftTab, rightTab);
+
+      Application app = new Application();
+      AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath);
+      ModelCatalogStore catalog = new ModelCatalogStore(workspace);
+      SessionStore sessions = new SessionStore(workspace, catalog.Active.Label, null);
+      AutomationStore auto = new AutomationStore(kernel, null);
+      RepoMaintainerStore maint = new RepoMaintainerStore(workspace, kernel);
+      string resolvedHarness = HarnessRpcClient.LocateHarnessBinary(workspace, harnessPath);
+      HarnessRpcClient client = new HarnessRpcClient(workspace, kernel, delegate(Action a)
+      {
+        app.Dispatcher.BeginInvoke(a);
+      });
+      client.Provider = catalog.Active.Provider;
+      client.ModelId = catalog.Active.Model;
+      client.ApiBase = catalog.Active.ApiBase;
+      client.ApiDialect = catalog.Active.ApiDialect;
+      client.ApiKeyEnv = catalog.Active.ApiKeyEnv;
+
+      bool demo = HasFlag(args, "--demo-chat");
+      MainWindow win = new MainWindow(workspace, resolvedHarness, kernel, client, sessions, catalog, auto, maint, demo);
+      if (!string.IsNullOrEmpty(resolvedHarness))
+      {
+        client.Connect(resolvedHarness, null);
+      }
+      app.Run(win);
+      return 0;
+    }
+  }
+}

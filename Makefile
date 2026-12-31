@@ -12,7 +12,7 @@ ALIEN_LIB := $(ALIEN_DIR)/lib
 PIT_JOBS ?= 4
 PIT_MIN_SCORE ?= 9000
 
-AGUL_MODS := desktop_ir rpc_runtime protocol_router surface_planner
+AGUL_MODS := desktop_ir rpc_runtime protocol_router surface_planner win_touch_emit
 AGUL_SRCS := $(patsubst %,src/agul/%.aln,$(AGUL_MODS)) src/agul/agul_kernel.aln
 AGUL_TESTS := $(patsubst %,tests/agul/%_test.aln,$(AGUL_MODS))
 PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync protocol_gateway grailguard automation_scheduler trajectory_review repo_maintainer
@@ -20,7 +20,7 @@ PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) $(AGUL_SRCS) $(AGUL_TESTS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
 
-.PHONY: all sync-agul agul-emit sync-models fmt-check check test pit touch-emit swift-build macos-app e2e bench maintain-self vitals doctrine-kpis verify clean
+.PHONY: all sync-agul agul-emit sync-models fmt-check check test pit touch-emit swift-build macos-app windows-ui e2e bench maintain-self vitals doctrine-kpis verify clean
 
 all: agul-emit sync-models check test touch-emit e2e swift-build macos-app
 
@@ -36,8 +36,10 @@ sync-models:
 	node scripts/sync_models_dev.mjs
 
 agul-emit: build/alien-harness-desktop
-	mkdir -p src/ade/agul_desktop
-	build/alien-harness-desktop --emit-ir src/ade/ade_surface_ir.aln
+	mkdir -p src/ade/agul_desktop windows/AlienHarnessADE/Generated
+	build/alien-harness-desktop --emit-ir src/ade/ade_surface_ir.aln --target alien-touch-macos
+	build/alien-harness-desktop --emit-ir src/ade/ade_surface_ir_windows.aln --target alien-touch-windows
+	build/alien-harness-desktop --emit-win-ui windows/AlienHarnessADE/Generated/AlienHarnessADETouchGenerated.cs --target alien-touch-windows
 	cp src/ade/ade_surface_ir.aln src/ade/agul_desktop/alien_harness_desktop.aln
 
 fmt-check:
@@ -56,6 +58,8 @@ check:
 	done
 	@echo "[check] src/ade/ade_surface_ir.aln"
 	$(ALIEN) --check-only --strict-types --caps none --lib-dir $(ALIEN_LIB) --file src/ade/ade_surface_ir.aln
+	@echo "[check] src/ade/ade_surface_ir_windows.aln"
+	$(ALIEN) --check-only --strict-types --caps none --lib-dir $(ALIEN_LIB) --file src/ade/ade_surface_ir_windows.aln
 
 test:
 	@mkdir -p build/tests
@@ -116,6 +120,9 @@ macos-app: build/alien-harness-desktop swift-build
 build/alien-harness-desktop: src/ade/ade_cli.aln src/ade/ade_surface_ir.aln $(AGUL_SRCS) $(PLUGIN_SRCS)
 	@mkdir -p build
 	$(ALIEN) --acr --strict-types --lib-dir src/agul --lib-dir src/plugins --lib-dir src/ade --lib-dir $(ALIEN_LIB) -O2 --file src/ade/ade_cli.aln --bin build/alien-harness-desktop
+
+windows-ui:
+	powershell -ExecutionPolicy Bypass -File scripts/build_windows_ui.ps1
 
 e2e: build/alien-harness-desktop
 	build/alien-harness-desktop --check-spec

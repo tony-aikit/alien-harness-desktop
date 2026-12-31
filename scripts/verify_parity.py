@@ -41,6 +41,7 @@ AGUL_MODS = [
     "rpc_runtime",
     "protocol_router",
     "surface_planner",
+    "win_touch_emit",
 ]
 
 FORBIDDEN_PATTERNS = [
@@ -173,7 +174,7 @@ def check_hygiene() -> dict:
                 fail(f"{rel} has function exceeding 150 lines ({max_fn})")
 
         if path.name not in {"verify_parity.py", "eval_vitals.mjs"} and path.suffix in {
-            ".aln", ".md", ".mjs", ".js", ".ts", ".swift", ".json", ".py", ".yml", ".yaml", ".sexp", ""
+            ".aln", ".md", ".mjs", ".js", ".ts", ".swift", ".cs", ".ps1", ".json", ".py", ".yml", ".yaml", ".sexp", ""
         }:
             try:
                 txt = path.read_text(encoding="utf-8", errors="ignore")
@@ -247,6 +248,7 @@ def check_fmt_types_and_dual_tests(alien_dir: Path | None, run_tests: bool) -> d
         [(f"src/agul/{m}.aln", ["src/agul", lib_dir]) for m in AGUL_MODS]
         + [(f"src/plugins/{p}.aln", ["src/plugins", "src/agul", lib_dir]) for p in PLUGINS]
         + [("src/ade/ade_surface_ir.aln", [lib_dir])]
+        + [("src/ade/ade_surface_ir_windows.aln", [lib_dir])]
     )
 
     build_chk = ROOT / "build" / "check"
@@ -438,6 +440,28 @@ def check_runtime_and_budgets() -> dict:
                     fail(f"AlienHarnessADE {flag} failed: {outs}")
     else:
         print(f"[SKIP] macOS SwiftUI smoke: host platform={sys.platform}")
+
+    win_bin = ROOT / "build/AlienHarnessADE.exe"
+    if sys.platform == "win32" and win_bin.exists():
+        for cmd in (
+            [str(win_bin), "--smoke-kernel", "--workspace", str(ROOT), "--kernel", str(cli)],
+            [str(win_bin), "--smoke-touch"],
+            [str(win_bin), "--smoke-schedule", "--workspace", str(ROOT), "--kernel", str(cli)],
+            [str(win_bin), "--verify-window", "--workspace", str(ROOT), "--kernel", str(cli)],
+        ):
+            rcw, _, _, outw = measure_cmd(cmd)
+            if rcw != 0:
+                fail(f"Windows AlienHarnessADE.exe smoke failed ({cmd[1]}): {outw}")
+        if harness_bin:
+            rcw, _, _, outw = measure_cmd([
+                str(win_bin), "--smoke-rpc", "--workspace", str(ROOT),
+                "--kernel", str(cli), "--harness", str(harness_bin),
+            ])
+            if rcw != 0:
+                fail(f"Windows AlienHarnessADE.exe --smoke-rpc failed: {outw}")
+        print(f"[PASS] Windows WPF ADE smokes ({win_bin.stat().st_size:,} B)")
+    elif sys.platform == "win32":
+        print("[SKIP] Windows WPF ADE smoke: build/AlienHarnessADE.exe not found")
 
     print(
         f"[PASS] runtime CLI checks ({cli.stat().st_size:,} B): "

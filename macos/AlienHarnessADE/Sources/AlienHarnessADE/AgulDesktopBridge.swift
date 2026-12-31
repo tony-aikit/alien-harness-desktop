@@ -41,6 +41,13 @@ public struct AgulSandboxPlan: Sendable {
   public let reason: String
 }
 
+public struct AgulSessionPlan: Sendable {
+  public let mode: String
+  public let parentId: String
+  public let sessionId: String
+  public let rpcPrelude: String
+}
+
 /// Thread-safe client for the persistent Pure-Alien AGUL Desktop JSONL kernel
 /// (`alien-harness-desktop --serve-kernel`). Uses synchronous line I/O under NSLock
 /// so there is no readabilityHandler EOF spin-loop.
@@ -338,7 +345,8 @@ public final class AgulDesktopKernel: @unchecked Sendable {
     cron: String,
     prompt: String,
     enabled: Bool,
-    intervalSec: Int
+    intervalSec: Int,
+    sessionMode: String = "fork-from-thread"
   ) -> (valid: Bool, reason: String) {
     if let resp = call([
       "op": "sched_validate",
@@ -349,12 +357,41 @@ public final class AgulDesktopKernel: @unchecked Sendable {
       "enabled": enabled,
       "lastRun": 0,
       "intervalSec": intervalSec,
+      "sessionMode": sessionMode,
     ]),
        let valid = resp["valid"] as? Bool,
        let reason = resp["reason"] as? String {
       return (valid, reason)
     }
     return (false, "scheduler kernel unavailable (fail-closed)")
+  }
+
+  public func schedPlanSession(
+    schedId: String,
+    sessionMode: String,
+    currentSessionId: String,
+    nowSec: Int
+  ) -> AgulSessionPlan {
+    if let resp = call([
+      "op": "sched_plan_session",
+      "schedId": schedId,
+      "sessionMode": sessionMode,
+      "currentSessionId": currentSessionId,
+      "nowSec": nowSec,
+    ]),
+       let mode = resp["mode"] as? String,
+       let parentId = resp["parentId"] as? String,
+       let sessionId = resp["sessionId"] as? String,
+       let rpcPrelude = resp["rpcPrelude"] as? String {
+      return AgulSessionPlan(mode: mode, parentId: parentId, sessionId: sessionId, rpcPrelude: rpcPrelude)
+    }
+    if sessionMode == "fork-from-thread" && !currentSessionId.isEmpty {
+      return AgulSessionPlan(mode: "fork-from-thread", parentId: currentSessionId, sessionId: "fork-\(schedId)-\(nowSec)", rpcPrelude: "/fork")
+    }
+    if sessionMode == "current-thread" {
+      return AgulSessionPlan(mode: "current-thread", parentId: currentSessionId, sessionId: currentSessionId, rpcPrelude: "")
+    }
+    return AgulSessionPlan(mode: "new-session", parentId: "", sessionId: "sess-\(schedId)-\(nowSec)", rpcPrelude: "/reset")
   }
 
   public func schedDue(enabled: Bool, lastRun: Int, intervalSec: Int, nowSec: Int) -> Bool {

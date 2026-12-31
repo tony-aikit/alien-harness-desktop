@@ -1,7 +1,7 @@
 ;; .alien-repo.sexp -- Declarative Alien sibling repository gate configuration.
 ;; Pure-Alien (.aln) is mandatory for all desktop kernel, IR, and leaf plugins.
-;; Non-.aln paths listed below are strictly native macOS SwiftUI shell, declarative
-;; JSON specs/configs, cross-platform verification glue, and GitHub CI templates.
+;; Non-.aln paths listed below are strictly native macOS SwiftUI & Windows WPF shells,
+;; declarative JSON specs/configs, cross-platform verification glue, and GitHub CI templates.
 (alien-repo
   (allow-non-aln
     "Makefile"
@@ -15,5 +15,6 @@
     "config/"
     "docs/"
     "macos/"
+    "windows/"
     "scripts/"
     "vitals/"))
