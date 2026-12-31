@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0.0",
+  "doctrine": "redteam+aikit-studio+alien-upstream",
+  "head_sha": "68f1c34637df06cd959d93a95ff2ed8f2b9a8322",
+  "verdict": "warn",
+  "verdict_hash": "f22e6b0de54785f27b8866fdb96c47032591dbc708d46e6e6760f9841d6939fd",
+  "overall_score": 9.2,
+  "baseline_score": 2.5,
+  "monotonic_ratchet_ok": true,
+  "applicability": {
+    "total_probes": 31,
+    "passed": 29,
+    "measured": 29,
+    "skipped": 2,
+    "unsupported": 0
+  },
+  "findings": [
+    {
+      "axis": "pure_alien_and_mutation",
+      "probe": "strict_caps_none_all",
+      "severity": "warn",
+      "status": "skipped",
+      "label": "All leaf plugins, AGUL pure modules, and surface IR pass --strict-types --caps none"
+    },
+    {
+      "axis": "pure_alien_and_mutation",
+      "probe": "dual_runtime_tests_pass",
+      "severity": "warn",
+      "status": "skipped",
+      "label": "All companion tests pass under both -O2 and --gc-size 65536"
+    }
+  ]
+}
