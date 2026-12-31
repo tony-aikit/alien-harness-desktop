@@ -61,6 +61,16 @@ public final class AgulDesktopKernel: @unchecked Sendable {
     }
   }
 
+  /// Uses only the kernel shipped with the app, or the one named by the person starting it. The usual
+  /// lookup also tries the workspace, which would let a checked-out repository supply its own judge.
+  init(shippedOnly explicitPath: String?) {
+    let options = [explicitPath, Bundle.main.resourceURL?.appendingPathComponent("alien-harness-desktop").path]
+    self.binaryPath = options.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    if self.binaryPath != nil {
+      self.startLockedIfNeeded()
+    }
+  }
+
   deinit {
     shutdown()
   }
@@ -119,6 +129,7 @@ public final class AgulDesktopKernel: @unchecked Sendable {
     proc.executableURL = URL(fileURLWithPath: bin)
     proc.arguments = ["--serve-kernel"]
     let inPipe = Pipe()
+    inPipe.ignoreSigpipe()
     let outPipe = Pipe()
     let errPipe = Pipe()
     proc.standardInput = inPipe
@@ -247,6 +258,11 @@ public final class AgulDesktopKernel: @unchecked Sendable {
     if !skillsDir.isEmpty { args.append(contentsOf: ["--skills-dir", skillsDir]) }
     if allowWebFetch { args.append("--allow-web-fetch") }
     return AgulConnectPlan(liveLlmEnabled: live, writable: writable, args: args)
+  }
+
+  /// Ask the developer gate rules (dev_gate.aln). Nil means the kernel is down; callers must treat that as a failure.
+  func devGate(_ op: String, _ fields: [String: Any]) -> [String: Any]? {
+    call(fields.merging(["op": op]) { _, new in new })
   }
 
   public func ggCheckCommand(
