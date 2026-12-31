@@ -218,6 +218,7 @@ namespace AlienHarnessADE
       AddPreset("ollama", "qwen3-coder:latest", "http://127.0.0.1:11434/v1", "openai", "OLLAMA_API_KEY");
       Active = Presets[0];
       LoadMuseConfig(workspacePath);
+      LoadUserConfig();
     }
 
     private void AddPreset(string p, string m, string b, string d, string k)
@@ -225,6 +226,30 @@ namespace AlienHarnessADE
       ADEProviderPreset item = new ADEProviderPreset();
       item.Provider = p; item.Model = m; item.ApiBase = b; item.ApiDialect = d; item.ApiKeyEnv = k;
       Presets.Add(item);
+    }
+
+    private void LoadUserConfig()
+    {
+      try
+      {
+        string userCfg = Path.Combine(
+          Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+          ".config", "alien-harness-desktop", "config.json");
+        if (!File.Exists(userCfg)) return;
+        Dictionary<string, object> obj = JsonLite.ParseObject(File.ReadAllText(userCfg, Encoding.UTF8));
+        if (obj == null) return;
+        string p = JsonLite.GetStr(obj, "provider", "");
+        string m = JsonLite.GetStr(obj, "model", "");
+        if (!string.IsNullOrEmpty(p)) Active.Provider = p;
+        if (!string.IsNullOrEmpty(m)) Active.Model = m;
+        string b = JsonLite.GetStr(obj, "apiBase", "");
+        if (!string.IsNullOrEmpty(b)) Active.ApiBase = b;
+        string d = JsonLite.GetStr(obj, "apiDialect", "");
+        if (!string.IsNullOrEmpty(d)) Active.ApiDialect = d;
+        string k = JsonLite.GetStr(obj, "apiKeyEnv", "");
+        if (!string.IsNullOrEmpty(k)) Active.ApiKeyEnv = k;
+      }
+      catch { }
     }
 
     private void LoadMuseConfig(string workspacePath)

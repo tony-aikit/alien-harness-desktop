@@ -1,6 +1,6 @@
 {
     "schema_version":  "1.0.0",
-    "recorded_at":  "2026-12-31T00:40:56Z",
+    "recorded_at":  "2026-12-31T15:33:00Z",
     "ok":  true,
     "profile":  "config/muse_ember_alien_candle.json",
     "provider":  "alien-candle",
@@ -11,12 +11,15 @@
     "gpu":  "NVIDIA GeForce RTX 5080 (sm_120)",
     "ssot_disclosure":  "meta/muse-ember-1.1 is closed-weights API-only on models.dev and Hugging Face; local alien-candle CUDA serves the custom muse-ember-1.1 profile backed by local Qwen3-4B safetensors weights.",
     "maintain_self_dryrun":  "[PASS] maintain-self: mode=dry-run fork=tony-aikit/alien-harness-desktop upstream=tuannx/alien-harness-desktop upstream_readonly=true profile=alien-candle/muse-ember-1.1 verdict=pass delta_bps=7300 next_stage=ssot-audit",
+    "agul_kernel_ops":  28,
+    "pure_leaf_plugins":  14,
+    "windows_wpf_ade":  true,
     "harness_rpc_exit_code":  0,
     "harness_rpc_settled":  true,
-    "elapsed_ms":  4913,
+    "elapsed_ms":  8089,
     "usage":  {
-                  "input_tokens":  1285,
-                  "output_tokens":  117
+                  "input_tokens":  1452,
+                  "output_tokens":  172
               },
-    "review_excerpt":  "- **Repo Maintainer Safety**: Confirmed 0C/0H/0M compliance with dry-run default, upstream read-only, and BP-M11 zero-draft PR gate. No risks identified in maintain-self audit.  \n- **Redteam Defense**: Redteam #8 untrusted-issue filter is active, ensuring no untrusted issues are processed. No risks detected in issue filtering.  \n- **Vitals Ratchet**: Monotonic Vitals ratchet is enforced, ensuring continuous improvement and no regressions in performance metrics. No risks identified in vitals evaluation."
+    "review_excerpt":  "- Upstream `tuannx/alien-harness-desktop` is strictly read-only with dry-run enabled by default, ensuring fork-only writes use `auto/*`, `fix/*`, `feat/*`, or `maint/*` branches and never open Draft PRs (BP-M11 compliance).  \n- `dev_gate` complexity and memory budget are protected via strict caps and mutation testing (`\u0026gt;= 9000 bps`, `0` unviable mutants) with no hardcoded paths or credentials.  \n- Windows AGUL kernel and WPF ADE are ready for fork-on-schedule execution, with emitted IR and companion tests passing under `-O2` and `--gc-size 65536`.  \n\nReviewed-By: muse-ember-1.1 (0C/0H/0M)"
 }

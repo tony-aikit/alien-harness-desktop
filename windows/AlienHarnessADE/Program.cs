@@ -226,10 +226,24 @@ namespace AlienHarnessADE
       }
     }
 
+    private static string ResolveWorkspaceRoot(string rawPath)
+    {
+      string p = Path.GetFullPath(string.IsNullOrEmpty(rawPath) ? Environment.CurrentDirectory : rawPath);
+      if (File.Exists(Path.Combine(p, "config", "muse_ember_alien_candle.json"))) return p;
+      string parent = Path.GetDirectoryName(p);
+      if (!string.IsNullOrEmpty(parent) && File.Exists(Path.Combine(parent, "config", "muse_ember_alien_candle.json")))
+        return parent;
+      string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+      string exeParent = Path.GetDirectoryName(exeDir);
+      if (!string.IsNullOrEmpty(exeParent) && File.Exists(Path.Combine(exeParent, "config", "muse_ember_alien_candle.json")))
+        return exeParent;
+      return p;
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {
-      string workspace = Path.GetFullPath(FlagValue(args, "--workspace", Environment.CurrentDirectory));
+      string workspace = ResolveWorkspaceRoot(FlagValue(args, "--workspace", ""));
       string kernelPath = FlagValue(args, "--kernel", "");
       string harnessPath = FlagValue(args, "--harness", "");
       string snapshotPath = FlagValue(args, "--snapshot", "");

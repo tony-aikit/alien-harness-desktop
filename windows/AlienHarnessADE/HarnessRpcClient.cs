@@ -96,6 +96,19 @@ namespace AlienHarnessADE
       if (!string.IsNullOrEmpty(explicitPath)) cands.Add(explicitPath);
       string envBin = Environment.GetEnvironmentVariable("HARNESS_BIN");
       if (!string.IsNullOrEmpty(envBin)) cands.Add(envBin);
+      try
+      {
+        string userCfg = Path.Combine(
+          Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+          ".config", "alien-harness-desktop", "config.json");
+        if (File.Exists(userCfg))
+        {
+          Dictionary<string, object> obj = JsonLite.ParseObject(File.ReadAllText(userCfg, Encoding.UTF8));
+          string cfgHarness = JsonLite.GetStr(obj, "harnessPath", "");
+          if (!string.IsNullOrEmpty(cfgHarness)) cands.Add(cfgHarness);
+        }
+      }
+      catch { }
       string exeDir = AppDomain.CurrentDomain.BaseDirectory;
       if (!string.IsNullOrEmpty(exeDir))
       {
