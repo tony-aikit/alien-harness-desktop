@@ -1,9 +1,9 @@
 {
   "schema_version": "1.0.0",
   "doctrine": "redteam+aikit-studio+alien-upstream",
-  "head_sha": "f73ba111c6cff1f001095b6a273fa402927925ba",
+  "head_sha": "d84c28180e1349e0c1e13e419852bb7784f7a45b",
   "verdict": "pass",
-  "verdict_hash": "be8b7edb079860024b03037aaf7a6fceb85bc891b00f1e75a34a83d6b6d8c522",
+  "verdict_hash": "f77de5ef07b5238b964f5980f08b668635a0af8784d5be8698eaf3ed3baea9e6",
   "overall_score": 10,
   "baseline_score": 2.5,
   "monotonic_ratchet_ok": true,

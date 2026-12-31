@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
-  "evaluated_at": "2026-12-31T15:33:28.345Z",
-  "head_sha": "f73ba111c6cff1f001095b6a273fa402927925ba",
+  "evaluated_at": "2026-12-31T17:06:34.374Z",
+  "head_sha": "d84c28180e1349e0c1e13e419852bb7784f7a45b",
   "rubric_a": {
     "name": "Rubric A (7-Axis Pure-Alien, Doctrine & Self-Dogfooding Vitals)",
     "scale_max": 10,
@@ -535,7 +535,7 @@
             "passed": true,
             "evidence": {
               "binary": "alien-harness-desktop.exe",
-              "size_bytes": 784384,
+              "size_bytes": 784896,
               "check_spec": true,
               "kernel_smoke": true
             }
@@ -559,8 +559,8 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "elapsed_us": 2348,
-              "output": "[PASS] bench: iters=10000 elapsed_us=2348 checksum=3639950"
+              "elapsed_us": 2344,
+              "output": "[PASS] bench: iters=10000 elapsed_us=2344 checksum=3639950"
             }
           },
           {
