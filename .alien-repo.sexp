@@ -9,6 +9,7 @@
     "README.md"
     "AGENTS.md"
     "ALIEN_REV"
+    "ade-budgets.json"
     ".gitignore"
     ".github/"
     "agul/"

@@ -34,6 +34,7 @@ PLUGINS = [
     "automation_scheduler",
     "trajectory_review",
     "repo_maintainer",
+    "dev_gate",
 ]
 
 AGUL_MODS = [

@@ -14,6 +14,7 @@
   (import automation_scheduler :as sch)
   (import trajectory_review :as tr)
   (import repo_maintainer :as rm)
+  (import dev_gate :as dg)
   (import json :as js)
 
   ;; Read string field from JSON map object with fallback.
@@ -47,6 +48,41 @@
          ",\"risk\":" (js/json-quote-str (str (gg/guardverdict-risk v)))
          ",\"ruleId\":" (js/json-quote-str (gg/guardverdict-rule-id v))
          ",\"reason\":" (js/json-quote-str (gg/guardverdict-reason v)) "}"))
+
+  ;; Serialize a developer gate verdict plus extra JSON fields (each starting with a comma).
+  (def- gate-json ((id str) (v dg/GateVerdict) (extra str)) -> str
+    (cat "{\"id\":" (js/json-quote-str id)
+         ",\"ok\":true,\"pass\":" (if (dg/gateverdict-pass v) "true" "false")
+         ",\"rule\":" (js/json-quote-str (dg/gateverdict-rule v))
+         ",\"reason\":" (js/json-quote-str (dg/gateverdict-reason v)) extra "}"))
+
+  ;; Handle the developer gate ops (dev_*), kept apart from dispatch-op.
+  (def- (dispatch-dev-op v) ((id str) (op str) (obj (map str v))) -> str
+    (cond
+      ((equal op "dev_mem_plan")
+       (cat "{\"id\":" (js/json-quote-str id)
+            ",\"ok\":true,\"limit\":" (str (dg/effective-limit (j-int obj "requested" 0) (j-int obj "budget" 0)))
+            ",\"single\":" (if (dg/single-process-p (j-str obj "program" "")) "true" "false") "}"))
+      ((equal op "dev_mem_verdict")
+       (gate-json id (dg/mem-verdict (j-int obj "peak" 0) (j-int obj "limit" 0) (j-int obj "rc" -1)) ""))
+      ((equal op "dev_growth_verdict")
+       (let ((cls (dg/growth-class (j-int obj "n0" 0) (j-int obj "n1" 0) (j-int obj "n2" 0)
+                    (j-int obj "p0" 0) (j-int obj "p1" 0) (j-int obj "p2" 0))))
+         (gate-json id (dg/growth-verdict cls (j-str obj "allowed" "flat"))
+           (cat ",\"growth\":" (js/json-quote-str (str cls))))))
+      ((equal op "dev_complexity_verdict")
+       (gate-json id (dg/complexity-verdict
+                       (j-int obj "cyc0" 0) (j-int obj "cyc1" 0)
+                       (j-int obj "loop0" 0) (j-int obj "loop1" 0)
+                       (j-int obj "loc0" 0) (j-int obj "loc1" 0))
+         (cat ",\"advisory\":"
+              (if (dg/complexity-advisory-p (fx= (j-int obj "test" 0) 1)
+                    (j-int obj "cyc0" 0) (j-int obj "cyc1" 0)
+                    (j-int obj "loop0" 0) (j-int obj "loop1" 0)
+                    (j-int obj "loc0" 0) (j-int obj "loc1" 0)) "true" "false"))))
+      (t
+       (cat "{\"id\":" (js/json-quote-str id)
+            ",\"ok\":false,\"error\":" (js/json-quote-str (cat "unknown op: " op)) "}"))))
 
   ;; Handle core AGUL desktop RPC, layout, usage, and protocol kernel ops.
   (def- (dispatch-core-op v) ((id str) (op str) (obj (map str v))) -> str
@@ -334,7 +370,10 @@
         (let ((v (cdr parsed)))
           (if (not (mapp v))
             "{\"id\":\"\",\"ok\":false,\"error\":\"non_object\"}"
-            (dispatch-op (j-str v "id" "") (j-str v "op" "") v))))))
+            (let ((op (j-str v "op" "")))
+              (if (fx= (string-find op "dev_" 0) 0)
+                (dispatch-dev-op (j-str v "id" "") op v)
+                (dispatch-op (j-str v "id" "") op v))))))))
 
   ;; Persistent stdio JSONL server loop (exits cleanly on EOF).
   (def serve-kernel-stdio () -> i64 !io
@@ -409,6 +448,24 @@
            (fx>= (string-find r25 "\"targetValid\":true" 0) 0)
            (fx>= (string-find r25 "\"paneCount\":13" 0) 0))))
 
-  ;; Verify all 24 kernel JSONL ops in-process.
+  ;; Verify developer gate kernel ops (25..28: dev_mem_plan, dev_mem_verdict, dev_growth_verdict, dev_complexity_verdict).
+  (def- self-check-dev-gate () -> bool
+    (let ((d1 (handle-kernel-line "{\"id\":\"26\",\"op\":\"dev_mem_plan\",\"requested\":16777216,\"budget\":8388608,\"program\":\"alien-harness-desktop\"}"))
+          (d2 (handle-kernel-line "{\"id\":\"27\",\"op\":\"dev_mem_verdict\",\"peak\":4194304,\"limit\":8388608,\"rc\":0}"))
+          (d3 (handle-kernel-line "{\"id\":\"28\",\"op\":\"dev_growth_verdict\",\"n0\":100,\"n1\":200,\"n2\":400,\"p0\":4194304,\"p1\":4300000,\"p2\":4400000,\"allowed\":\"flat\"}"))
+          (d4 (handle-kernel-line "{\"id\":\"29\",\"op\":\"dev_complexity_verdict\",\"cyc0\":4,\"cyc1\":6,\"loop0\":1,\"loop1\":1,\"loc0\":40,\"loc1\":55,\"test\":0}"))
+          (d5 (handle-kernel-line "{\"id\":\"30\",\"op\":\"dev_complexity_verdict\",\"cyc0\":0,\"cyc1\":20,\"loop0\":1,\"loop1\":1,\"loc0\":0,\"loc1\":60,\"test\":0}")))
+      (and (fx>= (string-find d1 "\"limit\":8388608" 0) 0)
+           (fx>= (string-find d1 "\"single\":true" 0) 0)
+           (fx>= (string-find d2 "\"pass\":true" 0) 0)
+           (fx>= (string-find d2 "\"mem-ok\"" 0) 0)
+           (fx>= (string-find d3 "\"pass\":true" 0) 0)
+           (fx>= (string-find d3 "\"growth\":\"flat\"" 0) 0)
+           (fx>= (string-find d4 "\"pass\":true" 0) 0)
+           (fx>= (string-find d4 "\"cx-ok\"" 0) 0)
+           (fx>= (string-find d5 "\"pass\":false" 0) 0)
+           (fx>= (string-find d5 "\"advisory\":false" 0) 0))))
+
+  ;; Verify all 28 kernel JSONL ops in-process.
   (def run-kernel-self-check () -> bool
-    (and (self-check-core-and-guard) (self-check-maintainer))))
+    (and (self-check-core-and-guard) (self-check-maintainer) (self-check-dev-gate))))

@@ -41,10 +41,14 @@ namespace AlienHarnessADE
         AgulSessionPlan sp = kernel.SchedPlanSession("audit", "fork-from-thread", "sess-main", 1700);
         AgulMaintVerdict mv = kernel.MaintVerdict(2500, 10000, 9397, 0);
         Dictionary<string, object> surf = kernel.SurfaceSpec("alien-touch-windows");
+        Dictionary<string, object> devMem = kernel.DevMemVerdict(4194304, 8388608, 0);
+        Dictionary<string, object> devCx = kernel.DevComplexityVerdict(4, 6, 1, 1, 40, 55, false);
         bool ok = lay.Valid && lay.CenterWidth >= 360
           && sp.Mode == "fork-from-thread" && sp.RpcPrelude == "/fork"
           && mv.Verdict == "pass"
-          && surf != null && JsonLite.GetBool(surf, "targetValid", false) && JsonLite.GetInt(surf, "paneCount", 0) == 13;
+          && surf != null && JsonLite.GetBool(surf, "targetValid", false) && JsonLite.GetInt(surf, "paneCount", 0) == 13
+          && devMem != null && JsonLite.GetBool(devMem, "pass", false)
+          && devCx != null && JsonLite.GetBool(devCx, "pass", false);
         if (!ok)
         {
           Console.Error.WriteLine("[FAIL] smoke-kernel: invariant check failed");

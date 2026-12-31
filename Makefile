@@ -15,7 +15,7 @@ PIT_MIN_SCORE ?= 9000
 AGUL_MODS := desktop_ir rpc_runtime protocol_router surface_planner win_touch_emit
 AGUL_SRCS := $(patsubst %,src/agul/%.aln,$(AGUL_MODS)) src/agul/agul_kernel.aln
 AGUL_TESTS := $(patsubst %,tests/agul/%_test.aln,$(AGUL_MODS))
-PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync protocol_gateway grailguard automation_scheduler trajectory_review repo_maintainer
+PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync protocol_gateway grailguard automation_scheduler trajectory_review repo_maintainer dev_gate
 PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) $(AGUL_SRCS) $(AGUL_TESTS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
@@ -92,6 +92,7 @@ swift-build:
 	cd macos/AlienHarnessADE && swift build -c release
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-rpc --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-import
+	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-dev-tools --workspace "$(CURDIR)"
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --smoke-protocols --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 	macos/AlienHarnessADE/.build/release/AlienHarnessADE --verify-window --workspace "$(CURDIR)"
 

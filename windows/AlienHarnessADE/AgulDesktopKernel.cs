@@ -491,5 +491,26 @@ namespace AlienHarnessADE
       req["target"] = target;
       return Call(req);
     }
+
+    public Dictionary<string, object> DevMemVerdict(int peakBytes, int limitBytes, int rc)
+    {
+      Dictionary<string, object> req = new Dictionary<string, object>();
+      req["op"] = "dev_mem_verdict";
+      req["peak"] = peakBytes;
+      req["limit"] = limitBytes;
+      req["rc"] = rc;
+      return Call(req);
+    }
+
+    public Dictionary<string, object> DevComplexityVerdict(int cyc0, int cyc1, int loop0, int loop1, int loc0, int loc1, bool isTest)
+    {
+      Dictionary<string, object> req = new Dictionary<string, object>();
+      req["op"] = "dev_complexity_verdict";
+      req["cyc0"] = cyc0; req["cyc1"] = cyc1;
+      req["loop0"] = loop0; req["loop1"] = loop1;
+      req["loc0"] = loc0; req["loc1"] = loc1;
+      req["test"] = isTest ? 1 : 0;
+      return Call(req);
+    }
   }
 }

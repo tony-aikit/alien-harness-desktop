@@ -1,6 +1,6 @@
 # AGENTS.md -- alien-harness-desktop
 
-Pure-Alien Native Desktop ADE, clean-room plugin suite (13 leaf plugins), and
+Pure-Alien Native Desktop ADE, clean-room plugin suite (14 leaf plugins), and
 built-in default Repo Maintainer built with AGUL Desktop IR (`alien-touch-macos`
 + `alien-touch-windows`), AlienTouch (`AM_PROFILE_UI_V1`), native macOS Swift 6 /
 SwiftUI, native Windows x64 WPF, local Alien-Candle inference (`muse-ember-1.1`
@@ -30,7 +30,8 @@ Read these upstream and repository doctrine documents before making changes:
     80-100) with a `;;` docblock directly above each function, and at most 50
     tracked files per directory.
   - Every handwritten `.aln` file must pass `alien-fmt --check`.
-  - All 13 pure leaf plugins (`src/plugins/*.aln`), 5 pure AGUL modules
+  - All 14 pure leaf plugins (`src/plugins/*.aln`, including `repo_maintainer.aln`
+    and `dev_gate.aln`), 5 pure AGUL modules
     (`src/agul/*.aln`, including `win_touch_emit.aln`), and emitted IR
     (`src/ade/ade_surface_ir.aln`, `src/ade/ade_surface_ir_windows.aln`) must pass
     `alien --check-only --strict-types --caps none`.
@@ -52,9 +53,9 @@ Read these upstream and repository doctrine documents before making changes:
 - `make windows-ui` -- Build `build/AlienHarnessADE.exe` (native Windows x64 WPF ADE + Pure-Alien AGUL kernel) and run all Windows smokes (`scripts/build_windows_ui.ps1`).
 - `make sync-models` -- Sync `config/models_registry.json` from `models.dev` (preserving `meta` and `alien-candle`).
 - `make fmt-check` -- Run `alien-fmt --check` on all handwritten `.aln` files.
-- `make check` -- Strict `--caps none` typecheck on all 13 leaf plugins, 5 AGUL modules, and emitted IR.
+- `make check` -- Strict `--caps none` typecheck on all 14 leaf plugins, 5 AGUL modules, and emitted IR.
 - `make test` -- Compile and run all AGUL and `tests/pit_*_test.aln` suites under `-O2` and `--gc-size 65536`.
-- `make pit` -- Run cross-platform mutation testing (`scripts/run_pit.py`, `>= 9000 bps`, `0` unviable) across all 13 pure leaf plugins.
+- `make pit` -- Run cross-platform mutation testing (`scripts/run_pit.py`, `>= 9000 bps`, `0` unviable) across all 14 pure leaf plugins.
 - `make maintain-self` -- Run built-in Repo Maintainer dry-run self-audit with `config/muse_ember_alien_candle.json`.
 - `make vitals` -- Evaluate 7-axis `vitals/current_vitals.json` and deterministic `vitals/verdict.json`.
 - `make doctrine-kpis` -- Measure live AI Kit Studio + Redteam + Alien upstream doctrine KPIs.

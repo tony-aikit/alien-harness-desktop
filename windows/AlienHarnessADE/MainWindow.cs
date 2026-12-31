@@ -159,7 +159,7 @@ namespace AlienHarnessADE
       ADEChatMsg u = new ADEChatMsg("user", "Run /verify and dry-run Repo Maintainer vitals audit on this fork.");
       ADEChatMsg a = new ADEChatMsg("assistant",
         "Pure-Alien AGUL Desktop Windows Shell is online (" + AgulSurfaceCatalog.AppTarget + ").\n" +
-        "- Kernel: agul-desktop-pure-alien (24/24 ops, --strict-types --caps none)\n" +
+        "- Kernel: agul-desktop-pure-alien (28/28 ops incl. dev_gate, --strict-types --caps none)\n" +
         "- Inference: " + _catalog.Active.Provider + " / " + _catalog.Active.Model + " (" + _catalog.Active.ApiBase + ")\n" +
         "- Repo Maintainer: enabled by default, upstream tuannx/alien-harness-desktop locked read-only\n" +
         "- Scheduler: default fork-from-thread isolation creates a new forked session per scheduled run.");
@@ -558,7 +558,7 @@ namespace AlienHarnessADE
     private void RefreshTopBadges()
     {
       bool candleLive = ModelCatalogStore.IsLoopbackPortListening("127.0.0.1", 18461);
-      _statusBadge.Text = (_kernel.IsPureAlienActive ? "AGUL Pure-Alien (24 ops)" : "AGUL Fallback") +
+      _statusBadge.Text = (_kernel.IsPureAlienActive ? "AGUL Pure-Alien (28 ops)" : "AGUL Fallback") +
         " | RPC: " + (_client.Connected ? "Connected" : "Standby") +
         " | Candle: " + (candleLive ? "Online" : "Idle");
       if (LastLayout != null)
