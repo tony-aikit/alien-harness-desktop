@@ -792,10 +792,25 @@ namespace AlienHarnessADE
         if (!string.IsNullOrEmpty(m.ModelLabel)) hdr += " | " + m.ModelLabel;
         if (m.ToolCalls.Count > 0) hdr += " | " + m.ToolCalls.Count + " tool call(s)";
         if (m.TurnCachePct > 0) hdr += " | cache " + m.TurnCachePct + "%";
-        body.Children.Add(new TextBlock { Text = hdr, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = FgMuted, Margin = new Thickness(0, 0, 0, 4) });
+        DockPanel hdrRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        string copyPayload = m.Content;
+        if (string.IsNullOrEmpty(copyPayload) && m.ToolCalls.Count > 0)
+        {
+          copyPayload = m.ToolCalls[0].Description + "\n" + m.ToolCalls[0].Output;
+        }
+        Button copyMsgBtn = MkBtn("Copy", BgSidebar, delegate { SafeCopy(copyPayload); });
+        copyMsgBtn.Padding = new Thickness(6, 1, 6, 1);
+        copyMsgBtn.Margin = new Thickness(6, 0, 0, 0);
+        copyMsgBtn.FontSize = 10;
+        DockPanel.SetDock(copyMsgBtn, Dock.Right);
+        hdrRow.Children.Add(copyMsgBtn);
+        hdrRow.Children.Add(new TextBlock { Text = hdr, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = FgMuted, VerticalAlignment = VerticalAlignment.Center });
+        body.Children.Add(hdrRow);
         if (!string.IsNullOrEmpty(m.Reasoning))
         {
-          body.Children.Add(new TextBlock { Text = "Thinking: " + m.Reasoning, FontSize = 11, FontStyle = FontStyles.Italic, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+          TextBox rBox = MkSelectableText("Thinking: " + m.Reasoning, FgMuted, 11, null, FontStyles.Italic);
+          rBox.Margin = new Thickness(0, 0, 0, 6);
+          body.Children.Add(rBox);
         }
         if (m.ToolCalls.Count > 0)
         {
@@ -806,7 +821,7 @@ namespace AlienHarnessADE
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
-          body.Children.Add(new TextBlock { Text = m.Content, FontSize = 13, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap });
+          body.Children.Add(MkSelectableText(m.Content, FgPrimary, 13, null, FontStyles.Normal));
         }
         Border bubble = new Border
         {
@@ -852,9 +867,20 @@ namespace AlienHarnessADE
         RefreshChat();
       });
       toggleBtn.Padding = new Thickness(7, 2, 7, 2);
-      toggleBtn.Margin = new Thickness(6, 0, 0, 0);
+      toggleBtn.Margin = new Thickness(4, 0, 0, 0);
       DockPanel.SetDock(toggleBtn, Dock.Right);
       top.Children.Add(toggleBtn);
+
+      Button copyTcBtn = MkBtn("Copy", BgCard, delegate
+      {
+        string dump = tc.Name + " - " + tc.Description + "\nargs: " + tc.ArgsJson +
+          (string.IsNullOrEmpty(tc.Output) ? "" : ("\noutput:\n" + tc.Output));
+        SafeCopy(dump);
+      });
+      copyTcBtn.Padding = new Thickness(7, 2, 7, 2);
+      copyTcBtn.Margin = new Thickness(6, 0, 0, 0);
+      DockPanel.SetDock(copyTcBtn, Dock.Right);
+      top.Children.Add(copyTcBtn);
 
       StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
       titleRow.Children.Add(new Border
@@ -871,26 +897,20 @@ namespace AlienHarnessADE
       top.Children.Add(titleRow);
       sp.Children.Add(top);
 
-      sp.Children.Add(new TextBlock
-      {
-        Text = tc.Description, FontSize = 11, Foreground = FgPrimary,
-        TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
-      });
+      TextBox descBox = MkSelectableText(tc.Description, FgPrimary, 11, null, FontStyles.Normal);
+      descBox.Margin = new Thickness(0, 4, 0, 0);
+      sp.Children.Add(descBox);
 
       if (tc.Expanded)
       {
-        sp.Children.Add(new TextBlock
-        {
-          Text = "args: " + tc.ArgsJson, FontFamily = new FontFamily("Consolas"),
-          FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 2)
-        });
+        TextBox argsBox = MkSelectableText("args: " + tc.ArgsJson, FgMuted, 10, new FontFamily("Consolas"), FontStyles.Normal);
+        argsBox.Margin = new Thickness(0, 4, 0, 2);
+        sp.Children.Add(argsBox);
         if (!string.IsNullOrEmpty(tc.Output))
         {
-          sp.Children.Add(new TextBlock
-          {
-            Text = "output:\n" + tc.Output, FontFamily = new FontFamily("Consolas"),
-            FontSize = 10, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0)
-          });
+          TextBox outBox = MkSelectableText("output:\n" + tc.Output, FgPrimary, 10, new FontFamily("Consolas"), FontStyles.Normal);
+          outBox.Margin = new Thickness(0, 2, 0, 0);
+          sp.Children.Add(outBox);
         }
       }
 
@@ -975,7 +995,9 @@ namespace AlienHarnessADE
         mCard.Children.Add(MkBtn("Run Dry-Run Self-Audit", BgAccent, delegate { _maintainer.RunDryRunSelfAudit(); RefreshRightPane(); RefreshTopBadges(); }));
         if (!string.IsNullOrEmpty(_maintainer.LastAuditOutput))
         {
-          mCard.Children.Add(new TextBlock { Text = _maintainer.LastAuditOutput, FontFamily = new FontFamily("Consolas"), FontSize = 10, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0) });
+          TextBox audBox = MkSelectableText(_maintainer.LastAuditOutput, FgPrimary, 10, new FontFamily("Consolas"), FontStyles.Normal);
+          audBox.Margin = new Thickness(0, 8, 0, 0);
+          mCard.Children.Add(audBox);
         }
         _rightContent.Children.Add(MkCard(mCard, BgGreen));
 
@@ -998,19 +1020,30 @@ namespace AlienHarnessADE
         string diffText = RunGitDiff();
         AgulDiffStats ds = _kernel.DiffStats(diffText);
         StackPanel sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = "Git Diff (AGUL diff_stats): files=" + ds.Files + " +" + ds.Added + " -" + ds.Removed, FontWeight = FontWeights.Bold, Foreground = FgPrimary, FontSize = 12, Margin = new Thickness(0, 0, 0, 6) });
-        sp.Children.Add(new TextBlock { Text = string.IsNullOrEmpty(diffText) ? "(working tree clean)" : (diffText.Length > 4000 ? diffText.Substring(0, 4000) + "\n..." : diffText), FontFamily = new FontFamily("Consolas"), FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap });
+        DockPanel diffHdr = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        string diffBody = string.IsNullOrEmpty(diffText) ? "(working tree clean)" : (diffText.Length > 4000 ? diffText.Substring(0, 4000) + "\n..." : diffText);
+        Button cpDiff = MkBtn("Copy", BgSidebar, delegate { SafeCopy(diffBody); });
+        cpDiff.Padding = new Thickness(6, 1, 6, 1);
+        DockPanel.SetDock(cpDiff, Dock.Right);
+        diffHdr.Children.Add(cpDiff);
+        diffHdr.Children.Add(new TextBlock { Text = "Git Diff (AGUL diff_stats): files=" + ds.Files + " +" + ds.Added + " -" + ds.Removed, FontWeight = FontWeights.Bold, Foreground = FgPrimary, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(diffHdr);
+        sp.Children.Add(MkSelectableText(diffBody, FgMuted, 10, new FontFamily("Consolas"), FontStyles.Normal));
         _rightContent.Children.Add(MkCard(sp, BorderBrushSubtle));
       }
       else
       {
         HarnessRpcClient c = ActiveClient;
         StackPanel sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = "Live RPC Trace (" + c.ClientKey + ")", FontWeight = FontWeights.Bold, Foreground = FgPrimary, FontSize = 12, Margin = new Thickness(0, 0, 0, 6) });
-        for (int i = 0; i < c.RpcLog.Count; i++)
-        {
-          sp.Children.Add(new TextBlock { Text = c.RpcLog[i], FontFamily = new FontFamily("Consolas"), FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap });
-        }
+        string allLogs = string.Join("\n", c.RpcLog.ToArray());
+        DockPanel logHdr = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        Button cpLog = MkBtn("Copy Log", BgSidebar, delegate { SafeCopy(allLogs); });
+        cpLog.Padding = new Thickness(6, 1, 6, 1);
+        DockPanel.SetDock(cpLog, Dock.Right);
+        logHdr.Children.Add(cpLog);
+        logHdr.Children.Add(new TextBlock { Text = "Live RPC Trace (" + c.ClientKey + ")", FontWeight = FontWeights.Bold, Foreground = FgPrimary, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(logHdr);
+        sp.Children.Add(MkSelectableText(string.IsNullOrEmpty(allLogs) ? "(no RPC logs yet)" : allLogs, FgMuted, 10, new FontFamily("Consolas"), FontStyles.Normal));
         _rightContent.Children.Add(MkCard(sp, BorderBrushSubtle));
       }
     }
@@ -1060,6 +1093,33 @@ namespace AlienHarnessADE
       {
         enc.Save(fs);
       }
+    }
+
+    private static TextBox MkSelectableText(string text, Brush fg, double fontSize, FontFamily font, FontStyle style)
+    {
+      TextBox tb = new TextBox();
+      tb.Text = text ?? "";
+      tb.Foreground = fg;
+      tb.Background = Brushes.Transparent;
+      tb.BorderThickness = new Thickness(0);
+      tb.Padding = new Thickness(0);
+      tb.FontSize = fontSize;
+      tb.FontStyle = style;
+      if (font != null) tb.FontFamily = font;
+      tb.TextWrapping = TextWrapping.Wrap;
+      tb.IsReadOnly = true;
+      tb.IsReadOnlyCaretVisible = false;
+      tb.AcceptsReturn = true;
+      tb.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+      tb.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+      tb.Cursor = Cursors.IBeam;
+      return tb;
+    }
+
+    private static void SafeCopy(string text)
+    {
+      if (string.IsNullOrEmpty(text)) return;
+      try { Clipboard.SetText(text); } catch { }
     }
 
     private static SolidColorBrush MkBrush(byte r, byte g, byte b)
