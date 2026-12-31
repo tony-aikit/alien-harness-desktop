@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
-  "evaluated_at": "2026-12-31T17:06:34.374Z",
-  "head_sha": "d84c28180e1349e0c1e13e419852bb7784f7a45b",
+  "evaluated_at": "2026-12-31T17:08:02.734Z",
+  "head_sha": "85f12e21877079699752a3175b7f263beafccfb6",
   "rubric_a": {
     "name": "Rubric A (7-Axis Pure-Alien, Doctrine & Self-Dogfooding Vitals)",
     "scale_max": 10,
@@ -559,8 +559,8 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "elapsed_us": 2344,
-              "output": "[PASS] bench: iters=10000 elapsed_us=2344 checksum=3639950"
+              "elapsed_us": 2446,
+              "output": "[PASS] bench: iters=10000 elapsed_us=2446 checksum=3639950"
             }
           },
           {
