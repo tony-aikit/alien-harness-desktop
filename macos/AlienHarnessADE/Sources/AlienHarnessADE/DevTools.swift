@@ -65,12 +65,15 @@ public final class ADEDevTools: @unchecked Sendable {
     case "explore":
       guard !query.isEmpty else { throw Failure(message: "Missing required argument: query") }
       let r = try execute("graph_explore", ["handle": handle, "query": query])
-      out["matches"] = r["matches"] ?? []
-      out["truncated"] = r["budget_truncated"] ?? false
+      let shown = (r["matches"] as? [[String: Any]]) ?? []
+      let total = max(shown.count, (r["total_candidates"] as? Int) ?? 0)
+      out["matches"] = shown
+      out["matches_total"] = total
+      out["truncated"] = total > shown.count || shown.contains { Self.neighborsCut($0, ["callers", "callees"]) }
     case "callers":
       guard !query.isEmpty else { throw Failure(message: "Missing required argument: query") }
       let r = try execute("graph_explore", [
-        "handle": handle, "query": query, "max_matches": 10, "max_neighbors": 50, "budget_bytes": 32768,
+        "handle": handle, "query": query, "max_matches": 25, "max_neighbors": 50, "budget_bytes": 65536,
       ])
       // The graph falls back to similar names; an impact answer about another function is worse than none.
       let all = (r["matches"] as? [[String: Any]]) ?? []
@@ -84,11 +87,27 @@ public final class ADEDevTools: @unchecked Sendable {
         item["callers"] = ((m["callers"] as? [[String: Any]]) ?? []).map { Self.pick($0, ["name", "path", "line", "edge"]) }
         return item
       }
-      out["truncated"] = r["budget_truncated"] ?? false
+      // Definitions that did not fit are listed by place, so none goes missing without a word.
+      let named = try execute("graph_lookup", ["handle": handle, "name": query, "exact": true])
+      let detailed = Set(exact.compactMap { $0["id"] as? Int })
+      let others = ((named["nodes"] as? [[String: Any]]) ?? []).filter {
+        ($0["name"] as? String) == query && !detailed.contains(($0["id"] as? Int) ?? -1)
+      }
+      let cutLookup = (named["truncated"] as? Bool) ?? false
+      out["definitions_total"] = max(exact.count + others.count, (named["matches"] as? Int) ?? 0)
+      if !others.isEmpty {
+        out["definitions_without_callers_shown"] = others.map { "\(($0["path"] as? String) ?? "?"):\(($0["line"] as? Int) ?? 0)" }
+      }
+      out["truncated"] = !others.isEmpty || cutLookup || exact.contains { Self.neighborsCut($0, ["callers"]) }
     default:
       throw Failure(message: "Unknown action '\(action)'. Use explore, callers, or hotspots.")
     }
     return out
+  }
+
+  /// True when a match has more neighbors of the given kinds than its lists show.
+  private static func neighborsCut(_ m: [String: Any], _ kinds: [String]) -> Bool {
+    kinds.contains { ((m["\($0)_total"] as? Int) ?? 0) > ((m[$0] as? [Any])?.count ?? 0) }
   }
 
   /// Always reads the files as they are now, so an answer never describes code from before an edit.
@@ -114,6 +133,7 @@ public final class ADEDevTools: @unchecked Sendable {
   private struct Metrics { let branches: Int; let loops: Int; let lines: Int }
 
   /// Compares the working tree with a commit. Fails only when a function is over a limit and got worse.
+  /// Test code, and small steps in functions that were already over a limit, are warnings.
   /// Only changed files are copied out and measured, so submodules, nested checkouts and ignored
   /// files never count as new code.
   private func complexity(_ args: [String: Any], root: String) throws -> [String: Any] {
@@ -131,49 +151,86 @@ public final class ADEDevTools: @unchecked Sendable {
     let new = try measure(tmp + "/head", files: changed.after, names: changed.names)
 
     // A function that left its old place may only have moved, so its old numbers still count.
+    // Numbers from test code do not count for product code, where the limits are strict.
+    func movedKey(_ key: String) -> String {
+      (Self.isTest(key.components(separatedBy: "::")[0]) ? "test:" : "") + Self.shortName(key)
+    }
     var moved: [String: [Metrics]] = [:]
     for (key, list) in old.functions where new.functions[key] == nil {
-      moved[Self.shortName(key), default: []] += list
+      moved[movedKey(key), default: []] += list
     }
     var checked = 0
-    var failures: [[String: Any]] = []
+    var hiddenLengths = 0
+    var failures: [[String: Any]] = [], warnings: [[String: Any]] = []
     for (key, list) in new.functions.sorted(by: { $0.key < $1.key }) {
       let file = key.components(separatedBy: "::")[0]
       // Overloads share a name: compare the busiest with the busiest, and so on.
       func busiestFirst(_ m: [Metrics]) -> [Metrics] { m.sorted { ($0.branches, $0.lines) > ($1.branches, $1.lines) } }
       var olds = busiestFirst(old.functions[key] ?? [])
-      if olds.isEmpty, let candidates = moved[Self.shortName(key)] {
+      if olds.isEmpty, let candidates = moved[movedKey(key)] {
         // Each old function explains one new one.
         olds = Array(busiestFirst(candidates).prefix(list.count))
-        moved[Self.shortName(key)] = Array(busiestFirst(candidates).dropFirst(list.count))
+        moved[movedKey(key)] = Array(busiestFirst(candidates).dropFirst(list.count))
       }
       for (i, f) in busiestFirst(list).enumerated() {
         // In a long file, the old length of a simple function can be unknown; do not call it new.
         let unseen = Metrics(branches: 0, loops: 0, lines: old.longFiles.contains(file) ? f.lines : 0)
         let o = i < olds.count ? olds[i] : unseen
+        if i >= olds.count, unseen.lines > 150 { hiddenLengths += 1 }
         guard let v = kernel.devGate("dev_complexity_verdict", [
           "cyc0": o.branches, "cyc1": f.branches, "loop0": o.loops, "loop1": f.loops, "loc0": o.lines, "loc1": f.lines,
+          "test": Self.isTest(file) ? 1 : 0,
         ]) else { throw Failure(message: "The Alien kernel is unavailable, so nothing was judged.") }
         checked += 1
         if (v["pass"] as? Bool) != true {
-          failures.append(["function": key, "rule": v["rule"] ?? "", "reason": v["reason"] ?? ""])
+          let item: [String: Any] = ["function": key, "rule": v["rule"] ?? "", "reason": v["reason"] ?? ""]
+          if (v["advisory"] as? Bool) == true { warnings.append(item) } else { failures.append(item) }
         }
       }
     }
-    let notJudged = changed.after.filter { !new.filesMeasured.contains($0) }
-    return [
+    // The graph skips files that are not UTF-8 without a word. A file that had functions before is not "without functions".
+    func hadFunctions(_ f: String) -> Bool { old.filesMeasured.contains(f) || old.filesPartial.contains(f) }
+    let missed = changed.after.filter { !new.filesMeasured.contains($0) }
+    let notJudged = missed.filter { new.filesPartial.contains($0) || changed.notText.contains($0) || hadFunctions($0) }
+    let unread = Array(Set(missed).subtracting(notJudged)).sorted()
+    let lengthUnknown = new.lengthUnknown + hiddenLengths
+    var out: [String: Any] = [
       "ok": true,
       "pass": failures.isEmpty,
-      "complete": notJudged.isEmpty && new.lengthUnknown == 0,
+      "complete": notJudged.isEmpty && lengthUnknown == 0,
       "base": String(commit.prefix(12)),
       "functions_checked": checked,
       "failures_total": failures.count,
       "failures": Array(failures.prefix(20)),
-      "files_not_judged_total": notJudged.count,
-      "files_not_judged": Array(notJudged.prefix(20)),
-      "functions_length_unknown": new.lengthUnknown,
-      "third_party_files_skipped": changed.thirdParty,
     ]
+    if !warnings.isEmpty {
+      out["warnings_total"] = warnings.count
+      out["warnings"] = Array(warnings.prefix(10))
+    }
+    if !notJudged.isEmpty {
+      out["files_not_judged_total"] = notJudged.count
+      out["files_not_judged"] = Array(notJudged.prefix(20))
+    }
+    if lengthUnknown > 0 { out["functions_length_unknown"] = lengthUnknown }
+    if changed.thirdParty > 0 { out["third_party_files_skipped"] = changed.thirdParty }
+    if !unread.isEmpty { out["note"] = Self.unreadNote(unread) }
+    return out
+  }
+
+  /// One line for files the graph cannot read, such as Swift, or that have no functions.
+  private static func unreadNote(_ files: [String]) -> String {
+    let counts = Dictionary(grouping: files) { ($0 as NSString).pathExtension.lowercased() }.mapValues(\.count)
+    let parts = counts.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { "\($0.value) .\($0.key)" }
+    let names = files.prefix(10).joined(separator: ", ") + (files.count > 10 ? " and \(files.count - 10) more" : "")
+    return "Not measured, review them yourself: \(parts.joined(separator: ", ")): \(names) (language not supported, or no named functions found)"
+  }
+
+  /// Test code by folder or file name.
+  static func isTest(_ path: String) -> Bool {
+    let parts = path.lowercased().split(separator: "/").map(String.init)
+    if parts.dropLast().contains(where: { ["test", "tests", "__tests__"].contains($0) }) { return true }
+    let stem = ((parts.last ?? "") as NSString).deletingPathExtension
+    return stem.hasPrefix("test_") || ["_test", "_tests", ".test", ".spec"].contains { stem.hasSuffix($0) }
   }
 
   private static func shortName(_ key: String) -> String {
@@ -182,12 +239,12 @@ public final class ADEDevTools: @unchecked Sendable {
 
   /// Reads every function in `files`. A file counts as measured only when each function found has real numbers.
   private func measure(_ tree: String, files: [String], names: [String: String]) throws
-    -> (functions: [String: [Metrics]], filesMeasured: Set<String>, longFiles: Set<String>, lengthUnknown: Int)
+    -> (functions: [String: [Metrics]], filesMeasured: Set<String>, filesPartial: Set<String>, longFiles: Set<String>, lengthUnknown: Int)
   {
-    guard !files.isEmpty else { return ([:], [], [], 0) }
+    guard !files.isEmpty else { return ([:], [], [], [], 0) }
     let handle = try execute("graph_ingest", ["path": tree, "lang": "auto"])["handle"] as? String ?? ""
     var functions: [String: [Metrics]] = [:]
-    var measured = Set<String>()
+    var measured = Set<String>(), partial = Set<String>()
     var longFiles = Set<String>()
     var lengthUnknown = 0
     for file in files {
@@ -222,9 +279,9 @@ public final class ADEDevTools: @unchecked Sendable {
         let own = ((f["fqn"] as? String) ?? (f["name"] as? String) ?? "?").components(separatedBy: "::").filter { $0 != name && $0 != stem }
         functions[([file] + own).joined(separator: "::"), default: []].append(m)
       }
-      if real > 0, empty == 0, overLimitMissing == 0 { measured.insert(file) }
+      if real > 0, empty == 0, overLimitMissing == 0 { measured.insert(file) } else if real + empty > 0 { partial.insert(file) }
     }
-    return (functions, measured, longFiles, lengthUnknown)
+    return (functions, measured, partial, longFiles, lengthUnknown)
   }
 
   private static let codeExtensions: Set<String> = [
@@ -237,7 +294,7 @@ public final class ADEDevTools: @unchecked Sendable {
   /// `git diff` and `git archive` would apply filters and attributes, which a repository can use to run commands.
   /// Copies get generated names: a path stored in git may contain `..` and point anywhere.
   private func copyChanged(commit: String, root: String, to tmp: String) throws
-    -> (before: [String], after: [String], names: [String: String], thirdParty: Int)
+    -> (before: [String], after: [String], names: [String: String], notText: Set<String>, thirdParty: Int)
   {
     let fm = FileManager.default
     func isCode(_ p: String) -> Bool { Self.codeExtensions.contains((p as NSString).pathExtension.lowercased()) }
@@ -270,11 +327,11 @@ public final class ADEDevTools: @unchecked Sendable {
     var names: [String: String] = [:]
     for tree in ["base", "head"] { try fm.createDirectory(atPath: "\(tmp)/\(tree)", withIntermediateDirectories: false) }
     func put(_ data: Data, _ tree: String, _ path: String) throws {
-      let name = names[path] ?? String(format: "f%07d.", names.count) + (path as NSString).pathExtension
+      let name = names[path] ?? String(format: "f%07d.", names.count) + (path as NSString).pathExtension.lowercased()
       names[path] = name
       try data.write(to: URL(fileURLWithPath: "\(tmp)/\(tree)/\(name)"))
     }
-    var before: [String] = [], after: [String] = [], same = Set<String>()
+    var before: [String] = [], after: [String] = [], same = Set<String>(), notText = Set<String>()
     var at = raw.startIndex
     for (path, oid) in blobs {
       guard let nl = raw[at...].firstIndex(of: 10) else { throw Failure(message: "git returned incomplete data") }
@@ -292,10 +349,12 @@ public final class ADEDevTools: @unchecked Sendable {
     }
     for path in head.subtracting(same).sorted() {
       if Self.isThirdParty(path) { third.insert(path); continue }
-      try put(try Data(contentsOf: URL(fileURLWithPath: root + "/" + path)), "head", path)
+      let data = try Data(contentsOf: URL(fileURLWithPath: root + "/" + path))
+      if String(data: data, encoding: .utf8) == nil { notText.insert(path) }
+      try put(data, "head", path)
       after.append(path)
     }
-    return (before, after, names, third.count)
+    return (before, after, names, notText, third.count)
   }
 
   // MARK: - Memory
@@ -339,6 +398,10 @@ public final class ADEDevTools: @unchecked Sendable {
     let repeats = sizes.isEmpty ? max(1, min(5, try Self.arg(args, "runs") ?? 3)) : 1
     let inputs: [Int?] = sizes.isEmpty ? Array(repeating: nil, count: repeats) : sizes.map { $0 }
 
+    func untracked() throws -> Set<Substring> {
+      Set(try git(["ls-files", "-z", "--others", "--exclude-standard"], root).split(separator: "\0"))
+    }
+    let filesBefore = try untracked()
     var runs: [[String: Any]] = []
     var peaks: [Int] = []
     var firstFailure: [String: Any]?
@@ -375,6 +438,18 @@ public final class ADEDevTools: @unchecked Sendable {
     out["pass"] = firstFailure == nil
     if let f = firstFailure { out["failure"] = f }
     if !tail.isEmpty { out["output_tail"] = tail }
+    if (firstFailure?["rule"] as? String) == "mem-command-failed" {
+      out["hint"] = "This may come from the check, not the program: it blocks network (also localhost), child processes, and writes outside the repository and TMPDIR. If the program needs one of these, measure a part that does not."
+    }
+    if let after = try? untracked() {
+      let left = after.subtracting(filesBefore).sorted()
+      if !left.isEmpty {
+        out["new_files_total"] = left.count
+        out["new_files"] = left.prefix(20).map(String.init)
+      }
+    } else {
+      out["new_files_unknown"] = true
+    }
     return out
   }
 
@@ -461,7 +536,7 @@ public final class ADEDevTools: @unchecked Sendable {
     let kids = ((try? FileManager.default.contentsOfDirectory(atPath: target)) ?? []).sorted()
       .filter { FileManager.default.fileExists(atPath: "\(target)/\($0)/.git") }
     throw Failure(message: "\(target) is not a git repository. Set path to one"
-      + (kids.isEmpty ? "." : ": \(kids.prefix(20).joined(separator: ", "))"))
+      + (kids.isEmpty ? "." : ": \(kids.prefix(100).joined(separator: ", "))" + (kids.count > 100 ? " and \(kids.count - 100) more" : "")))
   }
 
   /// `name` is a path, or path::function.
@@ -587,7 +662,7 @@ public final class ADEDevTools: @unchecked Sendable {
   public static var schema: [[String: Any]] { [
     [
       "name": "ade_codegraph",
-      "description": "Find code by structure instead of text search. explore: a symbol, its callers and callees. callers: every caller of an exact symbol name, before you change it. hotspots: the most complex, most used functions. Always reads current files. No Swift or Objective-C.",
+      "description": "Find code by structure instead of text search. explore: a symbol, its callers and callees. callers: the callers of an exact symbol name, before you change it; when truncated is true, find the rest with text search. hotspots: the most complex, most used functions. Always reads current files. No Swift or Objective-C.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -601,7 +676,7 @@ public final class ADEDevTools: @unchecked Sendable {
     ],
     [
       "name": "ade_complexity",
-      "description": "Run after editing. Compares changed files with a commit and fails if a function went over 15 branches, loop depth 2 or 150 lines and got worse. Older debt passes. pass covers only what was measured: when complete is false, review files_not_judged yourself (Swift, Objective-C, Java and others are not measured). Anonymous functions, such as callbacks, are never measured.",
+      "description": "Run after editing. Compares changed files with a commit and fails if a function went over 15 branches, loop depth 2 or 150 lines and got worse. Older debt passes. warnings do not fail: test code, and steps of up to 2 branches or 10 lines in a function already over a limit. Steps add up, so compare with the start of your branch before you finish. pass covers only what was measured: review what note and files_not_judged name yourself (Swift, Objective-C and others are not measured). Anonymous functions, such as callbacks, are never measured.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -612,7 +687,7 @@ public final class ADEDevTools: @unchecked Sendable {
     ],
     [
       "name": "ade_mem_check",
-      "description": "Run a compiled program under a hard memory cap and report its peak footprint. No network, and it cannot start or become another program, so not for shells, scripts, build tools or launchers such as /usr/bin/python3. Give sizes with {n} in command to check that memory does not grow with input.",
+      "description": "Run a compiled program under a hard memory cap and report its peak footprint. No network, and it cannot start or become another program, so not for shells, scripts, build tools or launchers such as /usr/bin/python3. Give sizes with {n} in command to check that memory does not grow with input. The program runs in the real repository; new_files lists new untracked files, not ignored ones and not changes to tracked files.",
       "inputSchema": [
         "type": "object",
         "properties": [
