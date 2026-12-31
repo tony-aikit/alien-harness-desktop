@@ -1,6 +1,6 @@
 // windows/AlienHarnessADE/MainWindow.cs -- Native Windows WPF 3-column AGUL ADE shell (C# 5).
-// Mirrors macos/AlienHarnessADE/Sources/AlienHarnessADE/ADEDesktopView.swift with Pure-Alien
-// AGUL solve_layout, AlienTouch generated canvas, live RPC chat, fork-on-schedule, and Repo Maintainer.
+// Supports true concurrent multi-session isolation (SessionRpcPool), rich expandable Tool Call Cards
+// with human-readable descriptions, Tool-First toggle, AlienTouch generated WPF view, and Repo Maintainer.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,6 +20,7 @@ namespace AlienHarnessADE
     private static readonly SolidColorBrush BgCanvas = MkBrush(0x16, 0x17, 0x1A);
     private static readonly SolidColorBrush BgSidebar = MkBrush(0x1E, 0x20, 0x26);
     private static readonly SolidColorBrush BgCard = MkBrush(0x25, 0x28, 0x30);
+    private static readonly SolidColorBrush BgToolCard = MkBrush(0x1B, 0x1E, 0x26);
     private static readonly SolidColorBrush BgInput = MkBrush(0x1B, 0x1D, 0x22);
     private static readonly SolidColorBrush BgUserBubble = MkBrush(0x2B, 0x32, 0x42);
     private static readonly SolidColorBrush BgAccent = MkBrush(0x0A, 0x84, 0xFF);
@@ -33,19 +34,21 @@ namespace AlienHarnessADE
     private readonly string _workspace;
     private readonly string _harnessPath;
     private readonly AgulDesktopKernel _kernel;
-    private readonly HarnessRpcClient _client;
+    private readonly SessionRpcPool _pool;
     private readonly SessionStore _sessions;
     private readonly ModelCatalogStore _catalog;
     private readonly AutomationStore _automation;
     private readonly RepoMaintainerStore _maintainer;
     private readonly AlienHarnessADETouchStore _touchStore;
+    private readonly bool _autoConnect;
 
     private bool _showLeft = true;
     private bool _showRight = true;
     private int _leftWidthPref = 276;
-    private int _rightWidthPref = 340;
+    private int _rightWidthPref = 356;
     private string _leftTab = "Sessions";
-    private string _rightTab = "Maintainer";
+    private string _rightTab = "Tools";
+    private string _activeMode = "plan";
     private bool _showPalette;
 
     private ColumnDefinition _colLeft;
@@ -67,6 +70,7 @@ namespace AlienHarnessADE
     private TextBlock _usageBadge;
     private Button _modelBtn;
     private Button _modeBtn;
+    private Button _toolFirstBtn;
     private WrapPanel _leftTabsBar;
     private WrapPanel _rightTabsBar;
     private Border _paletteOverlay;
@@ -76,23 +80,34 @@ namespace AlienHarnessADE
 
     public AgulLayoutResult LastLayout { get; private set; }
 
+    public HarnessRpcClient ActiveClient
+    {
+      get
+      {
+        ADESessionItem cur = _sessions.Current;
+        if (cur == null) cur = _sessions.CreateNewSession("Main Workspace Thread", _workspace, _catalog.Active.Label, "", "current-thread");
+        return _pool.GetOrCreate(cur, _catalog.Active, _activeMode, _autoConnect);
+      }
+    }
+
     public MainWindow(
       string workspace, string harnessPath, AgulDesktopKernel kernel,
-      HarnessRpcClient client, SessionStore sessions, ModelCatalogStore catalog,
-      AutomationStore automation, RepoMaintainerStore maintainer, bool demoChat)
+      SessionRpcPool pool, SessionStore sessions, ModelCatalogStore catalog,
+      AutomationStore automation, RepoMaintainerStore maintainer, bool demoChat, bool autoConnect)
     {
       _workspace = workspace;
       _harnessPath = harnessPath;
       _kernel = kernel;
-      _client = client;
+      _pool = pool;
       _sessions = sessions;
       _catalog = catalog;
       _automation = automation;
       _maintainer = maintainer;
       _touchStore = new AlienHarnessADETouchStore();
+      _autoConnect = autoConnect;
 
-      Title = AgulSurfaceCatalog.AppTitle + " (Windows AGUL | " + AgulSurfaceCatalog.AppTarget + ")";
-      Width = 1380;
+      Title = AgulSurfaceCatalog.AppTitle + " (Windows AGUL | Multi-Session | " + AgulSurfaceCatalog.AppTarget + ")";
+      Width = 1400;
       Height = 860;
       MinWidth = 980;
       MinHeight = 640;
@@ -103,7 +118,8 @@ namespace AlienHarnessADE
       WireStores();
       BuildChrome();
       if (demoChat) SeedDemoConversation();
-      ApplyAgulLayout(1380);
+      else { HarnessRpcClient initClient = ActiveClient; if (initClient != null) _sessions.SyncMessagesForSession(initClient.ClientKey, initClient.Messages); }
+      ApplyAgulLayout(1400);
       RefreshAll();
 
       SizeChanged += delegate { ApplyAgulLayout((int)ActualWidth); };
@@ -111,7 +127,7 @@ namespace AlienHarnessADE
       Closed += delegate
       {
         if (_schedTimer != null) _schedTimer.Stop();
-        _client.Dispose();
+        _pool.Dispose();
         _kernel.Dispose();
       };
 
@@ -123,14 +139,19 @@ namespace AlienHarnessADE
 
     private void WireStores()
     {
-      _client.StateChanged += delegate
+      _pool.AnyClientChanged += delegate(string sid)
       {
-        _sessions.SyncMessagesFromClient(_client.Messages);
-        RefreshChat();
+        HarnessRpcClient c = _pool.TryGet(sid);
+        if (c != null) _sessions.SyncMessagesForSession(sid, c.Messages);
+        RefreshLeftPane();
         RefreshTopBadges();
-        if (_rightTab == "RPC") RefreshRightPane();
+        if (sid == _sessions.SelectedSessionId)
+        {
+          RefreshChat();
+          if (_rightTab == "RPC" || _rightTab == "Tools") RefreshRightPane();
+        }
       };
-      _sessions.Changed += delegate { RefreshLeftPane(); };
+      _sessions.Changed += delegate { RefreshLeftPane(); RefreshTopBadges(); };
       _automation.Changed += delegate { RefreshLeftPane(); };
       _automation.GetCurrentSessionId = delegate
       {
@@ -139,37 +160,43 @@ namespace AlienHarnessADE
       };
       _automation.OnTriggerTask = delegate(ADEScheduleTask task, AgulSessionPlan plan)
       {
+        ADESessionItem targetSess = _sessions.Current;
         if (plan.Mode == "fork-from-thread")
         {
-          ADESessionItem forked = _sessions.ForkSession(plan.ParentId, plan.SessionId, "[Sched] " + task.Title);
-          LoadSessionMessagesIntoClient(forked);
+          targetSess = _sessions.ForkSession(plan.ParentId, plan.SessionId, "[Sched] " + task.Title);
         }
         else if (plan.Mode == "new-session")
         {
-          ADESessionItem fresh = _sessions.CreateNewSession("[Sched] " + task.Title, _workspace, _catalog.Active.Label, "", "new-session");
-          LoadSessionMessagesIntoClient(fresh);
+          targetSess = _sessions.CreateNewSession("[Sched] " + task.Title, _workspace, _catalog.Active.Label, "", "new-session");
         }
-        _client.SendScheduledPrompt(plan, task.Title, task.Prompt);
+        HarnessRpcClient c = _pool.GetOrCreate(targetSess, _catalog.Active, _activeMode, _autoConnect);
+        c.SendScheduledPrompt(plan, task.Title, task.Prompt);
         RefreshAll();
       };
     }
 
     private void SeedDemoConversation()
     {
-      ADEChatMsg u = new ADEChatMsg("user", "Run /verify and dry-run Repo Maintainer vitals audit on this fork.");
+      HarnessRpcClient c = ActiveClient;
+      ADEChatMsg u = new ADEChatMsg("user", "Inspect src/plugins and verify the Repo Maintainer & dev_gate modules.");
       ADEChatMsg a = new ADEChatMsg("assistant",
-        "Pure-Alien AGUL Desktop Windows Shell is online (" + AgulSurfaceCatalog.AppTarget + ").\n" +
-        "- Kernel: agul-desktop-pure-alien (28/28 ops incl. dev_gate, --strict-types --caps none)\n" +
-        "- Inference: " + _catalog.Active.Provider + " / " + _catalog.Active.Model + " (" + _catalog.Active.ApiBase + ")\n" +
-        "- Repo Maintainer: enabled by default, upstream tuannx/alien-harness-desktop locked read-only\n" +
-        "- Scheduler: default fork-from-thread isolation creates a new forked session per scheduled run.");
-      a.Reasoning = "Verified 13 Pure-Alien leaf plugins, AGUL solve_layout 3-column frame, and AlienTouch generated WPF view.";
+        "I inspected `src/plugins/` using workspace tools. All 14 Pure-Alien leaf plugins (including `repo_maintainer.aln` and `dev_gate.aln`) are present and verified under `--strict-types --caps none`.\n" +
+        "- Multi-session pool: each session owns an independent `harness-rpc.exe` process.\n" +
+        "- Tool-First mode: enabled by default with per-call descriptions and expandable outputs.");
+      a.Reasoning = "Preferring find + read tool calls over guessing from memory.";
       a.ModelLabel = _catalog.Active.Provider + "/" + _catalog.Active.Model;
-      a.ToolSummary = "agul_kernel | verify_parity | maintain_self";
       a.TurnCachePct = 88;
-      _client.Messages.Add(u);
-      _client.Messages.Add(a);
-      _sessions.SyncMessagesFromClient(_client.Messages);
+      ADEToolCallStep t1 = new ADEToolCallStep("tc-1", "find", "Find files matching `*.aln` in `src/plugins`", "{\"pattern\":\"*.aln\",\"path\":\"src/plugins\"}");
+      t1.Status = "ok";
+      t1.Output = "14 files matched (including repo_maintainer.aln, dev_gate.aln)";
+      ADEToolCallStep t2 = new ADEToolCallStep("tc-2", "read", "Read file `ade-budgets.json`", "{\"path\":\"ade-budgets.json\"}");
+      t2.Status = "ok";
+      t2.Output = "{ \"desktop-cli\": { \"limit_mb\": 8 } }";
+      a.ToolCalls.Add(t1);
+      a.ToolCalls.Add(t2);
+      c.Messages.Add(u);
+      c.Messages.Add(a);
+      _sessions.SyncMessagesForSession(c.ClientKey, c.Messages);
     }
 
     private void BuildChrome()
@@ -235,60 +262,57 @@ namespace AlienHarnessADE
 
       StackPanel leftGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
       leftGroup.Children.Add(MkBtn("Left", BgCard, delegate { _showLeft = !_showLeft; ApplyAgulLayout((int)ActualWidth); }));
-      TextBlock brand = new TextBlock
+      leftGroup.Children.Add(new TextBlock
       {
         Text = "Alien Harness ADE",
         FontSize = 14,
         FontWeight = FontWeights.Bold,
         Foreground = FgPrimary,
         VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(8, 0, 8, 0)
-      };
-      leftGroup.Children.Add(brand);
+        Margin = new Thickness(6, 0, 8, 0)
+      });
 
-      _statusBadge = new TextBlock
-      {
-        FontSize = 11,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = FgPrimary,
-        VerticalAlignment = VerticalAlignment.Center
-      };
-      Border pill = new Border
+      _statusBadge = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = FgPrimary, VerticalAlignment = VerticalAlignment.Center };
+      leftGroup.Children.Add(new Border
       {
         Background = _kernel.IsPureAlienActive ? BgGreen : BgAmber,
         CornerRadius = new CornerRadius(10),
         Padding = new Thickness(8, 3, 8, 3),
-        Margin = new Thickness(0, 0, 10, 0),
+        Margin = new Thickness(0, 0, 8, 0),
         Child = _statusBadge
-      };
-      leftGroup.Children.Add(pill);
+      });
 
       _modelBtn = MkBtn(_catalog.Active.Label + " v", BgCard, delegate { ShowModelMenu(); });
-      _modelBtn.Margin = new Thickness(0, 0, 8, 0);
+      _modelBtn.Margin = new Thickness(0, 0, 6, 0);
       leftGroup.Children.Add(_modelBtn);
 
-      _modeBtn = MkBtn("mode: " + _client.ActiveMode + " v", BgCard, delegate { ShowModeMenu(); });
-      _modeBtn.Margin = new Thickness(0, 0, 8, 0);
+      _modeBtn = MkBtn("mode: " + _activeMode + " v", BgCard, delegate { ShowModeMenu(); });
+      _modeBtn.Margin = new Thickness(0, 0, 6, 0);
       leftGroup.Children.Add(_modeBtn);
+
+      _toolFirstBtn = MkBtn("Tool-First: ON", BgGreen, delegate
+      {
+        bool next = !_pool.PreferToolCalls;
+        _pool.SetPreferToolCallsAll(next);
+        _toolFirstBtn.Content = next ? "Tool-First: ON" : "Tool-First: OFF";
+        _toolFirstBtn.Background = next ? BgGreen : BgCard;
+        if (_rightTab == "Tools") RefreshRightPane();
+      });
+      _toolFirstBtn.Margin = new Thickness(0, 0, 6, 0);
+      leftGroup.Children.Add(_toolFirstBtn);
 
       DockPanel.SetDock(leftGroup, Dock.Left);
       bar.Children.Add(leftGroup);
 
       StackPanel rightGroup = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-      rightGroup.Children.Add(MkBtn("Connect RPC", BgAccent, delegate { _client.Connect(_harnessPath, null); RefreshTopBadges(); }));
-      rightGroup.Children.Add(MkBtn("AlienTouch UI", BgCard, delegate { _showRight = true; _rightTab = "AlienTouch"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }));
-      rightGroup.Children.Add(MkBtn("Palette (Ctrl+K)", BgCard, delegate { TogglePalette(); }));
+      rightGroup.Children.Add(MkBtn("Reconnect", BgAccent, delegate { ActiveClient.Connect(_harnessPath, null); RefreshTopBadges(); RefreshLeftPane(); }));
+      rightGroup.Children.Add(MkBtn("AlienTouch", BgCard, delegate { _showRight = true; _rightTab = "AlienTouch"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }));
+      rightGroup.Children.Add(MkBtn("Ctrl+K", BgCard, delegate { TogglePalette(); }));
       rightGroup.Children.Add(MkBtn("Right", BgCard, delegate { _showRight = !_showRight; ApplyAgulLayout((int)ActualWidth); }));
       DockPanel.SetDock(rightGroup, Dock.Right);
       bar.Children.Add(rightGroup);
 
-      return new Border
-      {
-        Background = BgSidebar,
-        BorderBrush = BorderBrushSubtle,
-        BorderThickness = new Thickness(0, 0, 0, 1),
-        Child = bar
-      };
+      return new Border { Background = BgSidebar, BorderBrush = BorderBrushSubtle, BorderThickness = new Thickness(0, 0, 0, 1), Child = bar };
     }
 
     private Border BuildLeftSidebar()
@@ -334,7 +358,7 @@ namespace AlienHarnessADE
 
       StackPanel composerWrap = new StackPanel { Margin = new Thickness(14, 8, 14, 12) };
       WrapPanel quickRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-      string[] slashes = new string[] { "/verify", "/goal", "/fork", "/cost", "/graph" };
+      string[] slashes = new string[] { "/verify", "/goal", "/graph", "/branches", "/cost" };
       for (int i = 0; i < slashes.Length; i++)
       {
         string cmd = slashes[i];
@@ -371,13 +395,7 @@ namespace AlienHarnessADE
       inputRow.Children.Add(sendBtn);
 
       composerWrap.Children.Add(inputRow);
-      Border compCard = new Border
-      {
-        Background = BgSidebar,
-        BorderBrush = BorderBrushSubtle,
-        BorderThickness = new Thickness(0, 1, 0, 0),
-        Child = composerWrap
-      };
+      Border compCard = new Border { Background = BgSidebar, BorderBrush = BorderBrushSubtle, BorderThickness = new Thickness(0, 1, 0, 0), Child = composerWrap };
       Grid.SetRow(compCard, 2);
       g.Children.Add(compCard);
 
@@ -428,21 +446,11 @@ namespace AlienHarnessADE
 
       Border card = new Border
       {
-        Background = BgSidebar,
-        BorderBrush = BgAccent,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Top,
-        Margin = new Thickness(0, 72, 0, 0),
-        Child = box
+        Background = BgSidebar, BorderBrush = BgAccent, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(10), HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 72, 0, 0), Child = box
       };
-      return new Border
-      {
-        Background = new SolidColorBrush(Color.FromArgb(170, 8, 10, 14)),
-        Visibility = Visibility.Collapsed,
-        Child = card
-      };
+      return new Border { Background = new SolidColorBrush(Color.FromArgb(170, 8, 10, 14)), Visibility = Visibility.Collapsed, Child = card };
     }
 
     private void PopulatePalette()
@@ -450,13 +458,14 @@ namespace AlienHarnessADE
       _paletteList.Children.Clear();
       string q = (_paletteSearch.Text ?? "").Trim().ToLowerInvariant();
       string[][] items = new string[][] {
-        new string[] { "New Session (Ctrl+N)", "new_session" },
-        new string[] { "Fork Current Thread", "fork_session" },
+        new string[] { "New Isolated Session (Ctrl+N)", "new_session" },
+        new string[] { "Fork Current Thread (New Session)", "fork_session" },
+        new string[] { "Open Tools Inspector & Call Timeline", "tools_tab" },
         new string[] { "Run Repo Maintainer Dry-Run Self-Audit", "maint_audit" },
         new string[] { "Open AlienTouch Generated WPF Canvas", "touch_ui" },
         new string[] { "Toggle Left Sidebar (Ctrl+B)", "toggle_left" },
         new string[] { "Toggle Right Dock (Ctrl+J)", "toggle_right" },
-        new string[] { "Connect / Reconnect alien-harness RPC", "connect_rpc" }
+        new string[] { "Reconnect Active Session RPC", "connect_rpc" }
       };
       for (int i = 0; i < items.Length; i++)
       {
@@ -468,11 +477,12 @@ namespace AlienHarnessADE
           TogglePalette();
           if (act == "new_session") StartNewSession();
           else if (act == "fork_session") ForkActiveSession();
+          else if (act == "tools_tab") { _showRight = true; _rightTab = "Tools"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }
           else if (act == "maint_audit") { _showRight = true; _rightTab = "Maintainer"; _maintainer.RunDryRunSelfAudit(); RefreshAll(); }
           else if (act == "touch_ui") { _showRight = true; _rightTab = "AlienTouch"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }
           else if (act == "toggle_left") { _showLeft = !_showLeft; ApplyAgulLayout((int)ActualWidth); }
           else if (act == "toggle_right") { _showRight = !_showRight; ApplyAgulLayout((int)ActualWidth); }
-          else if (act == "connect_rpc") { _client.Connect(_harnessPath, null); RefreshTopBadges(); }
+          else if (act == "connect_rpc") { ActiveClient.Connect(_harnessPath, null); RefreshAll(); }
         });
         b.HorizontalAlignment = HorizontalAlignment.Stretch;
         b.HorizontalContentAlignment = HorizontalAlignment.Left;
@@ -502,7 +512,7 @@ namespace AlienHarnessADE
 
     public void ApplyAgulLayout(int totalWidth)
     {
-      int w = totalWidth > 100 ? totalWidth : 1380;
+      int w = totalWidth > 100 ? totalWidth : 1400;
       AgulLayoutResult r = _kernel.SolveLayout(w, _leftWidthPref, _rightWidthPref, _showLeft, _showRight);
       LastLayout = r;
       _colLeft.Width = new GridLength(r.LeftWidth);
@@ -512,63 +522,6 @@ namespace AlienHarnessADE
       _leftPane.Visibility = _showLeft ? Visibility.Visible : Visibility.Collapsed;
       _rightPane.Visibility = _showRight ? Visibility.Visible : Visibility.Collapsed;
       RefreshTopBadges();
-    }
-
-    private void SendCurrentPrompt()
-    {
-      string txt = _promptBox.Text;
-      if (string.IsNullOrWhiteSpace(txt)) return;
-      _promptBox.Text = "";
-      _client.SendPrompt(txt);
-    }
-
-    private void StartNewSession()
-    {
-      ADESessionItem s = _sessions.CreateNewSession("Session " + (_sessions.Sessions.Count + 1), _workspace, _catalog.Active.Label, "", "new-session");
-      LoadSessionMessagesIntoClient(s);
-      RefreshAll();
-    }
-
-    private void ForkActiveSession()
-    {
-      ADESessionItem cur = _sessions.Current;
-      ADESessionItem forked = _sessions.ForkSession(cur != null ? cur.Id : "", null, null);
-      LoadSessionMessagesIntoClient(forked);
-      RefreshAll();
-    }
-
-    private void LoadSessionMessagesIntoClient(ADESessionItem sess)
-    {
-      _client.Messages.Clear();
-      if (sess != null)
-      {
-        for (int i = 0; i < sess.Messages.Count; i++) _client.Messages.Add(sess.Messages[i]);
-      }
-      RefreshChat();
-    }
-
-    private void RefreshAll()
-    {
-      RefreshTopBadges();
-      RefreshLeftPane();
-      RefreshChat();
-      RefreshRightPane();
-    }
-
-    private void RefreshTopBadges()
-    {
-      bool candleLive = ModelCatalogStore.IsLoopbackPortListening("127.0.0.1", 18461);
-      _statusBadge.Text = (_kernel.IsPureAlienActive ? "AGUL Pure-Alien (28 ops)" : "AGUL Fallback") +
-        " | RPC: " + (_client.Connected ? "Connected" : "Standby") +
-        " | Candle: " + (candleLive ? "Online" : "Idle");
-      if (LastLayout != null)
-      {
-        _layoutBadge.Text = "AGUL solve_layout: L=" + LastLayout.LeftWidth + " C=" + LastLayout.CenterWidth +
-          " R=" + LastLayout.RightWidth + " | Panes=" + AgulSurfaceCatalog.Panes.Length +
-          " | Target=" + AgulSurfaceCatalog.AppTarget;
-      }
-      _usageBadge.Text = "Tokens in=" + _client.TotalInputTokens + " out=" + _client.TotalOutputTokens +
-        " | Cache=" + _client.CacheHitPct + "% | Vitals=" + _maintainer.VitalsScore + " (" + _maintainer.VerdictStatus + ")";
     }
 
     private void ShowModelMenu()
@@ -581,12 +534,11 @@ namespace AlienHarnessADE
         mi.Click += delegate
         {
           _catalog.Active = p;
-          _client.Provider = p.Provider;
-          _client.ModelId = p.Model;
-          _client.ApiBase = p.ApiBase;
-          _client.ApiDialect = p.ApiDialect;
-          _client.ApiKeyEnv = p.ApiKeyEnv;
+          HarnessRpcClient c = ActiveClient;
+          c.Provider = p.Provider; c.ModelId = p.Model; c.ApiBase = p.ApiBase;
+          c.ApiDialect = p.ApiDialect; c.ApiKeyEnv = p.ApiKeyEnv;
           _modelBtn.Content = p.Label + " v";
+          if (_autoConnect) c.Connect(_harnessPath, null);
           RefreshTopBadges();
         };
         menu.Items.Add(mi);
@@ -605,14 +557,66 @@ namespace AlienHarnessADE
         MenuItem mi = new MenuItem { Header = m };
         mi.Click += delegate
         {
-          _client.ActiveMode = m;
+          _activeMode = m;
+          HarnessRpcClient c = ActiveClient;
+          c.ActiveMode = m;
           _modeBtn.Content = "mode: " + m + " v";
+          if (_autoConnect) c.Connect(_harnessPath, null);
           RefreshTopBadges();
         };
         menu.Items.Add(mi);
       }
       menu.PlacementTarget = _modeBtn;
       menu.IsOpen = true;
+    }
+
+    private void SendCurrentPrompt()
+    {
+      string txt = _promptBox.Text;
+      if (string.IsNullOrWhiteSpace(txt)) return;
+      _promptBox.Text = "";
+      ActiveClient.SendPrompt(txt);
+    }
+
+    private void StartNewSession()
+    {
+      ADESessionItem s = _sessions.CreateNewSession("Session " + (_sessions.Sessions.Count + 1), _workspace, _catalog.Active.Label, "", "new-session");
+      _pool.GetOrCreate(s, _catalog.Active, _activeMode, _autoConnect);
+      RefreshAll();
+    }
+
+    private void ForkActiveSession()
+    {
+      ADESessionItem cur = _sessions.Current;
+      ADESessionItem forked = _sessions.ForkSession(cur != null ? cur.Id : "", null, null);
+      _pool.GetOrCreate(forked, _catalog.Active, _activeMode, _autoConnect);
+      RefreshAll();
+    }
+
+    private void RefreshAll()
+    {
+      RefreshTopBadges();
+      RefreshLeftPane();
+      RefreshChat();
+      RefreshRightPane();
+    }
+
+    private void RefreshTopBadges()
+    {
+      HarnessRpcClient c = ActiveClient;
+      bool candleLive = ModelCatalogStore.IsLoopbackPortListening("127.0.0.1", 18461);
+      int busyCnt = _pool.BusyCount;
+      _statusBadge.Text = (_kernel.IsPureAlienActive ? "AGUL 28 ops" : "AGUL Fallback") +
+        " | Sessions: " + _sessions.Sessions.Count + (busyCnt > 0 ? (" (" + busyCnt + " busy)") : "") +
+        " | RPC: " + (c.Connected ? "Live" : "Standby") +
+        " | Candle: " + (candleLive ? "Online" : "Idle");
+      if (LastLayout != null)
+      {
+        _layoutBadge.Text = "AGUL solve_layout: L=" + LastLayout.LeftWidth + " C=" + LastLayout.CenterWidth +
+          " R=" + LastLayout.RightWidth + " | Active=" + c.ClientKey + " (" + c.SessionId + ")";
+      }
+      _usageBadge.Text = "Tools=" + c.TotalToolCallCount() + " | Tokens in=" + c.TotalInputTokens +
+        " out=" + c.TotalOutputTokens + " | Cache=" + c.CacheHitPct + "% | Vitals=" + _maintainer.VitalsScore;
     }
 
     private void RefreshLeftPane()
@@ -625,27 +629,62 @@ namespace AlienHarnessADE
         _leftTabsBar.Children.Add(MkBtn(tabName, _leftTab == tabName ? BgAccent : BgCard, delegate { _leftTab = tabName; RefreshLeftPane(); }));
       }
       _leftContent.Children.Clear();
+
       if (_leftTab == "Sessions")
       {
+        _leftContent.Children.Add(new TextBlock
+        {
+          Text = "Multi-Session Pool (" + _pool.ActiveCount + " live RPC / " + _sessions.Sessions.Count + " saved)",
+          Foreground = FgMuted, FontSize = 10, Margin = new Thickness(2, 0, 2, 6)
+        });
         WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
         actions.Children.Add(MkBtn("+ New Session", BgAccent, delegate { StartNewSession(); }));
         actions.Children.Add(MkBtn("Fork Thread", BgCard, delegate { ForkActiveSession(); }));
         _leftContent.Children.Add(actions);
+
         for (int i = 0; i < _sessions.Sessions.Count; i++)
         {
           ADESessionItem s = _sessions.Sessions[i];
           bool active = s.Id == _sessions.SelectedSessionId;
+          HarnessRpcClient sc = _pool.TryGet(s.Id);
+          string stateLabel = (sc != null && sc.Busy) ? "BUSY" : ((sc != null && sc.Connected) ? "LIVE" : "IDLE");
+          Brush stateBrush = (sc != null && sc.Busy) ? BgAmber : ((sc != null && sc.Connected) ? BgGreen : BgCard);
+
+          DockPanel header = new DockPanel();
+          if (_sessions.Sessions.Count > 1)
+          {
+            string delId = s.Id;
+            Button closeBtn = MkBtn("x", BgCard, delegate { _pool.Close(delId); _sessions.DeleteSession(delId); RefreshAll(); });
+            closeBtn.Padding = new Thickness(6, 1, 6, 1);
+            closeBtn.Margin = new Thickness(4, 0, 0, 0);
+            DockPanel.SetDock(closeBtn, Dock.Right);
+            header.Children.Add(closeBtn);
+          }
+          Border stPill = new Border
+          {
+            Background = stateBrush, CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 1, 5, 1),
+            Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = stateLabel, FontSize = 9, FontWeight = FontWeights.Bold, Foreground = FgPrimary }
+          };
+          DockPanel.SetDock(stPill, Dock.Right);
+          header.Children.Add(stPill);
+          header.Children.Add(new TextBlock { Text = s.Title, FontWeight = FontWeights.SemiBold, Foreground = FgPrimary, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+
           StackPanel card = new StackPanel();
-          card.Children.Add(new TextBlock { Text = s.Title, FontWeight = FontWeights.SemiBold, Foreground = FgPrimary, FontSize = 12, TextWrapping = TextWrapping.Wrap });
-          string meta = s.Id + " | " + s.MessageCount + " msgs";
+          card.Children.Add(header);
+          int tCount = sc != null ? sc.TotalToolCallCount() : 0;
+          string meta = s.Id + " | " + s.MessageCount + " msgs | " + tCount + " tools";
           if (!string.IsNullOrEmpty(s.ParentSessionId)) meta += " | forked from " + s.ParentSessionId;
-          card.Children.Add(new TextBlock { Text = meta, Foreground = FgMuted, FontSize = 10, TextWrapping = TextWrapping.Wrap });
+          card.Children.Add(new TextBlock { Text = meta, Foreground = FgMuted, FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+
           Border bd = MkCard(card, active ? BgAccent : BorderBrushSubtle);
           string capturedId = s.Id;
           bd.MouseLeftButtonUp += delegate
           {
             _sessions.SelectSession(capturedId);
-            LoadSessionMessagesIntoClient(_sessions.Current);
+            ADESessionItem picked = _sessions.Current;
+            if (picked != null) _pool.GetOrCreate(picked, _catalog.Active, _activeMode, _autoConnect);
+            RefreshAll();
           };
           _leftContent.Children.Add(bd);
         }
@@ -697,9 +736,10 @@ namespace AlienHarnessADE
       {
         string[][] plugins = new string[][] {
           new string[] { "repo-maintainer", "right | write | DEFAULT ON" },
+          new string[] { "dev_gate", "kernel | complexity + memory budgets" },
           new string[] { "files", "left | core" },
-          new string[] { "sessions", "left | core" },
-          new string[] { "chat", "center | core" },
+          new string[] { "sessions", "left | multi-session pool" },
+          new string[] { "chat", "center | core + tool cards" },
           new string[] { "action-cards", "right | core" },
           new string[] { "codegraph", "right | read" },
           new string[] { "goal", "right | write" },
@@ -742,23 +782,31 @@ namespace AlienHarnessADE
 
     private void RefreshChat()
     {
+      HarnessRpcClient c = ActiveClient;
       _chatStack.Children.Clear();
-      for (int i = 0; i < _client.Messages.Count; i++)
+      for (int i = 0; i < c.Messages.Count; i++)
       {
-        ADEChatMsg m = _client.Messages[i];
+        ADEChatMsg m = c.Messages[i];
         StackPanel body = new StackPanel();
         string hdr = m.Role.ToUpperInvariant();
         if (!string.IsNullOrEmpty(m.ModelLabel)) hdr += " | " + m.ModelLabel;
+        if (m.ToolCalls.Count > 0) hdr += " | " + m.ToolCalls.Count + " tool call(s)";
         if (m.TurnCachePct > 0) hdr += " | cache " + m.TurnCachePct + "%";
         body.Children.Add(new TextBlock { Text = hdr, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = FgMuted, Margin = new Thickness(0, 0, 0, 4) });
         if (!string.IsNullOrEmpty(m.Reasoning))
         {
           body.Children.Add(new TextBlock { Text = "Thinking: " + m.Reasoning, FontSize = 11, FontStyle = FontStyles.Italic, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         }
-        body.Children.Add(new TextBlock { Text = m.Content, FontSize = 13, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap });
-        if (!string.IsNullOrEmpty(m.ToolSummary))
+        if (m.ToolCalls.Count > 0)
         {
-          body.Children.Add(new TextBlock { Text = "Tools: " + m.ToolSummary, FontSize = 10, Foreground = FgMuted, Margin = new Thickness(0, 6, 0, 0) });
+          for (int j = 0; j < m.ToolCalls.Count; j++)
+          {
+            body.Children.Add(BuildToolCallCard(m.ToolCalls[j]));
+          }
+        }
+        if (!string.IsNullOrEmpty(m.Content))
+        {
+          body.Children.Add(new TextBlock { Text = m.Content, FontSize = 13, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap });
         }
         Border bubble = new Border
         {
@@ -773,13 +821,13 @@ namespace AlienHarnessADE
         _chatStack.Children.Add(bubble);
       }
 
-      if (_client.PendingApproval != null)
+      if (c.PendingApproval != null)
       {
         StackPanel ap = new StackPanel();
-        ap.Children.Add(new TextBlock { Text = "Approval Guard: " + _client.PendingApproval.Tool + " - " + _client.PendingApproval.Summary, FontWeight = FontWeights.Bold, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap });
+        ap.Children.Add(new TextBlock { Text = "Approval Guard: " + c.PendingApproval.Tool + " - " + c.PendingApproval.Summary, FontWeight = FontWeights.Bold, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap });
         WrapPanel btns = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-        btns.Children.Add(MkBtn("Approve", BgGreen, delegate { _client.DecideApproval(true); }));
-        btns.Children.Add(MkBtn("Deny", BgRed, delegate { _client.DecideApproval(false); }));
+        btns.Children.Add(MkBtn("Approve", BgGreen, delegate { c.DecideApproval(true); }));
+        btns.Children.Add(MkBtn("Deny", BgRed, delegate { c.DecideApproval(false); }));
         ap.Children.Add(btns);
         _approvalBanner.Child = ap;
         _approvalBanner.Visibility = Visibility.Visible;
@@ -791,17 +839,131 @@ namespace AlienHarnessADE
       _chatScroll.ScrollToEnd();
     }
 
+    private Border BuildToolCallCard(ADEToolCallStep tc)
+    {
+      Brush stBg = tc.Status == "ok" ? BgGreen : (tc.Status == "error" ? BgRed : BgAmber);
+      string stTxt = tc.Status.ToUpperInvariant();
+
+      StackPanel sp = new StackPanel();
+      DockPanel top = new DockPanel();
+      Button toggleBtn = MkBtn(tc.Expanded ? "Hide" : "Details", BgCard, delegate
+      {
+        tc.Expanded = !tc.Expanded;
+        RefreshChat();
+      });
+      toggleBtn.Padding = new Thickness(7, 2, 7, 2);
+      toggleBtn.Margin = new Thickness(6, 0, 0, 0);
+      DockPanel.SetDock(toggleBtn, Dock.Right);
+      top.Children.Add(toggleBtn);
+
+      StackPanel titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+      titleRow.Children.Add(new Border
+      {
+        Background = stBg, CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 1, 5, 1),
+        Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock { Text = stTxt, FontSize = 9, FontWeight = FontWeights.Bold, Foreground = FgPrimary }
+      });
+      titleRow.Children.Add(new TextBlock
+      {
+        Text = tc.Name, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = BgAccent,
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+      });
+      top.Children.Add(titleRow);
+      sp.Children.Add(top);
+
+      sp.Children.Add(new TextBlock
+      {
+        Text = tc.Description, FontSize = 11, Foreground = FgPrimary,
+        TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
+      });
+
+      if (tc.Expanded)
+      {
+        sp.Children.Add(new TextBlock
+        {
+          Text = "args: " + tc.ArgsJson, FontFamily = new FontFamily("Consolas"),
+          FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 2)
+        });
+        if (!string.IsNullOrEmpty(tc.Output))
+        {
+          sp.Children.Add(new TextBlock
+          {
+            Text = "output:\n" + tc.Output, FontFamily = new FontFamily("Consolas"),
+            FontSize = 10, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0)
+          });
+        }
+      }
+
+      return new Border
+      {
+        Background = BgToolCard,
+        BorderBrush = stBg,
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(8, 6, 8, 6),
+        Margin = new Thickness(0, 0, 0, 6),
+        Child = sp
+      };
+    }
+
     private void RefreshRightPane()
     {
       _rightTabsBar.Children.Clear();
-      string[] rNames = new string[] { "Maintainer", "AlienTouch", "Diff", "RPC" };
+      string[] rNames = new string[] { "Tools", "Maintainer", "AlienTouch", "Diff", "RPC" };
       for (int i = 0; i < rNames.Length; i++)
       {
         string tabName = rNames[i];
         _rightTabsBar.Children.Add(MkBtn(tabName, _rightTab == tabName ? BgAccent : BgCard, delegate { _rightTab = tabName; RefreshRightPane(); }));
       }
       _rightContent.Children.Clear();
-      if (_rightTab == "Maintainer")
+
+      if (_rightTab == "Tools")
+      {
+        HarnessRpcClient c = ActiveClient;
+        StackPanel pol = new StackPanel();
+        pol.Children.Add(new TextBlock { Text = "Tool-First Execution Policy", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = FgPrimary });
+        pol.Children.Add(new TextBlock
+        {
+          Text = _pool.PreferToolCalls
+            ? "ON: Muse Ember 1.1 prefers calling real workspace tools (read, grep, find, bash, edit) and describes every tool call before running it."
+            : "OFF: Standard chat mode (tools still available when requested).",
+          FontSize = 11, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
+        });
+        _rightContent.Children.Add(MkCard(pol, _pool.PreferToolCalls ? BgGreen : BorderBrushSubtle));
+
+        StackPanel timeline = new StackPanel();
+        timeline.Children.Add(new TextBlock { Text = "Active Session Tool Calls (" + c.TotalToolCallCount() + ")", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = FgPrimary, Margin = new Thickness(0, 0, 0, 6) });
+        bool anyCalls = false;
+        for (int i = 0; i < c.Messages.Count; i++)
+        {
+          for (int j = 0; j < c.Messages[i].ToolCalls.Count; j++)
+          {
+            anyCalls = true;
+            ADEToolCallStep tc = c.Messages[i].ToolCalls[j];
+            timeline.Children.Add(new TextBlock
+            {
+              Text = "[" + tc.Status.ToUpperInvariant() + "] " + tc.Name + " - " + tc.Description,
+              FontSize = 10, Foreground = FgPrimary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4)
+            });
+          }
+        }
+        if (!anyCalls)
+        {
+          timeline.Children.Add(new TextBlock { Text = "No tool calls yet in this session.", FontSize = 10, Foreground = FgMuted });
+        }
+        _rightContent.Children.Add(MkCard(timeline, BorderBrushSubtle));
+
+        StackPanel cat = new StackPanel();
+        cat.Children.Add(new TextBlock { Text = "Available Harness Tools (" + HarnessRpcClient.BuiltinToolsCatalog.Length + ")", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = FgPrimary, Margin = new Thickness(0, 0, 0, 6) });
+        for (int i = 0; i < HarnessRpcClient.BuiltinToolsCatalog.Length; i++)
+        {
+          string[] row = HarnessRpcClient.BuiltinToolsCatalog[i];
+          cat.Children.Add(new TextBlock { Text = row[0] + "(" + row[2] + ")", FontFamily = new FontFamily("Consolas"), FontSize = 10, FontWeight = FontWeights.Bold, Foreground = BgAccent });
+          cat.Children.Add(new TextBlock { Text = row[1], FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 5) });
+        }
+        _rightContent.Children.Add(MkCard(cat, BorderBrushSubtle));
+      }
+      else if (_rightTab == "Maintainer")
       {
         _maintainer.Refresh();
         StackPanel mCard = new StackPanel();
@@ -819,7 +981,7 @@ namespace AlienHarnessADE
 
         StackPanel surf = new StackPanel();
         surf.Children.Add(new TextBlock { Text = "AGUL Surface Spec (" + AgulSurfaceCatalog.AppTarget + ")", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = FgPrimary, Margin = new Thickness(0, 0, 0, 4) });
-        surf.Children.Add(new TextBlock { Text = "Panes: " + AgulSurfaceCatalog.Panes.Length + " | Keybinds: " + AgulSurfaceCatalog.KeyBindings.Length + " | Zero Node/TS", FontSize = 11, Foreground = FgMuted });
+        surf.Children.Add(new TextBlock { Text = "Panes: " + AgulSurfaceCatalog.Panes.Length + " | Keybinds: " + AgulSurfaceCatalog.KeyBindings.Length + " | 28 AGUL Ops", FontSize = 11, Foreground = FgMuted });
         for (int i = 0; i < AgulSurfaceCatalog.Panes.Length; i++)
         {
           AgulPaneSpec p = AgulSurfaceCatalog.Panes[i];
@@ -842,11 +1004,12 @@ namespace AlienHarnessADE
       }
       else
       {
+        HarnessRpcClient c = ActiveClient;
         StackPanel sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = "Live RPC & Kernel Trace", FontWeight = FontWeights.Bold, Foreground = FgPrimary, FontSize = 12, Margin = new Thickness(0, 0, 0, 6) });
-        for (int i = 0; i < _client.RpcLog.Count; i++)
+        sp.Children.Add(new TextBlock { Text = "Live RPC Trace (" + c.ClientKey + ")", FontWeight = FontWeights.Bold, Foreground = FgPrimary, FontSize = 12, Margin = new Thickness(0, 0, 0, 6) });
+        for (int i = 0; i < c.RpcLog.Count; i++)
         {
-          sp.Children.Add(new TextBlock { Text = _client.RpcLog[i], FontFamily = new FontFamily("Consolas"), FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap });
+          sp.Children.Add(new TextBlock { Text = c.RpcLog[i], FontFamily = new FontFamily("Consolas"), FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap });
         }
         _rightContent.Children.Add(MkCard(sp, BorderBrushSubtle));
       }
@@ -910,13 +1073,9 @@ namespace AlienHarnessADE
     {
       return new Border
       {
-        Background = BgCard,
-        BorderBrush = border,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(8),
-        Padding = new Thickness(10),
-        Margin = new Thickness(0, 0, 0, 8),
-        Child = body
+        Background = BgCard, BorderBrush = border, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(8), Padding = new Thickness(10),
+        Margin = new Thickness(0, 0, 0, 8), Child = body
       };
     }
 
@@ -924,15 +1083,9 @@ namespace AlienHarnessADE
     {
       Button b = new Button
       {
-        Content = label,
-        Background = bg,
-        Foreground = FgPrimary,
-        BorderThickness = new Thickness(0),
-        Padding = new Thickness(10, 5, 10, 5),
-        Margin = new Thickness(0, 0, 6, 4),
-        FontSize = 11,
-        FontWeight = FontWeights.SemiBold,
-        Cursor = Cursors.Hand
+        Content = label, Background = bg, Foreground = FgPrimary,
+        BorderThickness = new Thickness(0), Padding = new Thickness(9, 5, 9, 5),
+        Margin = new Thickness(0, 0, 5, 4), FontSize = 11, FontWeight = FontWeights.SemiBold, Cursor = Cursors.Hand
       };
       b.Click += delegate { if (onClick != null) onClick(); };
       return b;

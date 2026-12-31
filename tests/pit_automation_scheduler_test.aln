@@ -92,7 +92,7 @@
          (assert-true (eq (sch/schedulesessionplan-mode p-fork) 'fork-from-thread) "plan-fork-mode")
          (assert-true (equal (sch/schedulesessionplan-parent-id p-fork) "sess-main") "plan-fork-parent")
          (assert-true (equal (sch/schedulesessionplan-session-id p-fork) "fork-audit-1700") "plan-fork-id")
-         (assert-true (equal (sch/schedulesessionplan-rpc-prelude p-fork) "/fork") "plan-fork-prelude")
+         (assert-true (equal (sch/schedulesessionplan-rpc-prelude p-fork) "/fork fork-audit-1700") "plan-fork-prelude")
          (assert-true (eq (sch/schedulesessionplan-mode p-fork-empty) 'new-session) "plan-fork-empty-fallback")
          (assert-true (equal (sch/schedulesessionplan-parent-id p-fork-empty) "") "plan-fork-empty-parent")
          (assert-true (equal (sch/schedulesessionplan-session-id p-fork-empty) "sess-audit-1701") "plan-fork-empty-id")

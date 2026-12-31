@@ -454,12 +454,13 @@ def check_runtime_and_budgets() -> dict:
             if rcw != 0:
                 fail(f"Windows AlienHarnessADE.exe smoke failed ({cmd[1]}): {outw}")
         if harness_bin:
-            rcw, _, _, outw = measure_cmd([
-                str(win_bin), "--smoke-rpc", "--workspace", str(ROOT),
-                "--kernel", str(cli), "--harness", str(harness_bin),
-            ])
-            if rcw != 0:
-                fail(f"Windows AlienHarnessADE.exe --smoke-rpc failed: {outw}")
+            for flag in ("--smoke-rpc", "--smoke-multisession"):
+                rcw, _, _, outw = measure_cmd([
+                    str(win_bin), flag, "--workspace", str(ROOT),
+                    "--kernel", str(cli), "--harness", str(harness_bin),
+                ])
+                if rcw != 0:
+                    fail(f"Windows AlienHarnessADE.exe {flag} failed: {outw}")
         print(f"[PASS] Windows WPF ADE smokes ({win_bin.stat().st_size:,} B)")
     elif sys.platform == "win32":
         print("[SKIP] Windows WPF ADE smoke: build/AlienHarnessADE.exe not found")

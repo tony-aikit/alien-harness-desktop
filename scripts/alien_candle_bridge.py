@@ -2,8 +2,10 @@
 """OpenAI-compatible loopback HTTP/SSE server for local Alien-Candle CUDA libraries.
 
 Serves a custom model profile (default: muse-ember-1.1) backed by local
-Alien-Candle CUDA shared libraries and safetensors weights. Zero hardcoded
-machine paths; all paths are supplied via CLI flags or environment variables.
+Alien-Candle CUDA shared libraries and safetensors weights. Supports full OpenAI
+Chat Completions function/tool calling (Qwen3 <tools>/<tool_call>/<tool_response>
+protocol) in both streaming SSE and non-streaming modes, with tool-first steering
+and concise tool-call descriptions. Zero hardcoded machine paths.
 """
 from __future__ import annotations
 
@@ -12,12 +14,174 @@ import ctypes as C
 import hmac
 import json
 import os
+import re
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+TOOL_OPEN = "<tool_call>"
+TOOL_CLOSE = "</tool_call>"
+TOOL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+
+
+def format_tools_system_block(tools: list[dict[str, Any]], prefer_tools: bool) -> str:
+    """Format OpenAI tools array into Qwen3/Hermes native <tools> instruction block."""
+    if not tools:
+        return ""
+    lines: list[str] = []
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if t.get("type") == "function" else t
+        if not isinstance(fn, dict) or not fn.get("name"):
+            continue
+        spec = {
+            "type": "function",
+            "function": {
+                "name": str(fn.get("name")),
+                "description": str(fn.get("description") or ""),
+                "parameters": fn.get("parameters") or {"type": "object", "properties": {}},
+            },
+        }
+        lines.append(json.dumps(spec, ensure_ascii=False))
+    if not lines:
+        return ""
+    guidance = (
+        "Prefer calling the available tools (read, grep, find, bash, edit, write, recall_memory) "
+        "to verify real workspace files, symbols, git state, and command outputs instead of guessing or only chatting. "
+        "Before emitting a tool call, write one brief sentence describing what the tool call will inspect or do and why. "
+        "Only call tools directly needed for the user's request (never call edit, write, or spawn_subagent unless asked). "
+        "As soon as <tool_response> gives you the needed facts, STOP calling tools and write your concise final answer.\n"
+        if prefer_tools
+        else ""
+    )
+    return (
+        "\n\n# Tools\n\n"
+        "You may call one or more functions to assist with the user query.\n"
+        + guidance
+        + "\nYou are provided with function signatures within <tools></tools> XML tags:\n"
+        "<tools>\n"
+        + "\n".join(lines)
+        + "\n</tools>\n\n"
+        "For each function call, return a json object with function name and arguments within "
+        "<tool_call></tool_call> XML tags:\n"
+        "<tool_call>\n"
+        '{"name": "<function-name>", "arguments": <args-json-object>}\n'
+        "</tool_call>"
+    )
+
+
+def allowed_tool_names(tools: Any) -> set[str]:
+    names: set[str] = set()
+    if not isinstance(tools, list):
+        return names
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if t.get("type") == "function" else t
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"].strip():
+            names.add(fn["name"].strip())
+    return names
+
+
+def parse_single_tool_call(raw_body: str, allowed: set[str]) -> dict[str, Any] | None:
+    """Parse one <tool_call> JSON body into an OpenAI tool_call function object."""
+    text = raw_body.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+    obj = None
+    try:
+        obj = json.loads(text)
+    except Exception:
+        # Attempt recovery by extracting the outermost JSON object.
+        lo = text.find("{")
+        hi = text.rfind("}")
+        if lo >= 0 and hi > lo:
+            try:
+                obj = json.loads(text[lo : hi + 1])
+            except Exception:
+                return None
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    name = name.strip()
+    if allowed and name not in allowed:
+        return None
+    args = obj.get("arguments", {})
+    if isinstance(args, str):
+        try:
+            parsed_args = json.loads(args)
+            args_str = json.dumps(parsed_args, ensure_ascii=False)
+        except Exception:
+            args_str = args
+    elif isinstance(args, dict):
+        args_str = json.dumps(args, ensure_ascii=False)
+    else:
+        args_str = "{}"
+    return {
+        "id": f"call_ac_{uuid.uuid4().hex[:12]}",
+        "type": "function",
+        "function": {"name": name, "arguments": args_str},
+    }
+
+
+def extract_tool_calls(full_text: str, allowed: set[str]) -> tuple[str, list[dict[str, Any]]]:
+    """Split generated text into clean prose content and parsed OpenAI tool_calls."""
+    calls: list[dict[str, Any]] = []
+    parts: list[str] = []
+    last = 0
+    for m in TOOL_RE.finditer(full_text):
+        parts.append(full_text[last : m.start()])
+        parsed = parse_single_tool_call(m.group(1), allowed)
+        if parsed is not None:
+            calls.append(parsed)
+        else:
+            parts.append(m.group(0))
+        last = m.end()
+    parts.append(full_text[last:])
+    clean = "".join(parts).strip()
+    return clean, calls
+
+
+def normalize_messages(raw_messages: Any) -> list[dict[str, Any]]:
+    """Normalize OpenAI chat messages preserving assistant tool_calls and tool responses."""
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw_messages, list):
+        return out
+    for m in raw_messages:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role", "user"))
+        content = m.get("content", "")
+        if content is None:
+            content = ""
+        elif isinstance(content, list):
+            chunks = []
+            for part in content:
+                if isinstance(part, str):
+                    chunks.append(part)
+                elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+            content = "\n".join(chunks)
+        elif not isinstance(content, str):
+            content = str(content)
+        entry: dict[str, Any] = {"role": role, "content": content}
+        if role == "assistant" and isinstance(m.get("tool_calls"), list):
+            entry["tool_calls"] = m["tool_calls"]
+        if role == "tool":
+            if m.get("name"):
+                entry["name"] = str(m["name"])
+            if m.get("tool_call_id"):
+                entry["tool_call_id"] = str(m["tool_call_id"])
+        out.append(entry)
+    return out
 
 
 class AlienCandleCudaEngine:
@@ -68,15 +232,62 @@ class AlienCandleCudaEngine:
         return rc
 
     def encode_chat(
-        self, messages: list[dict[str, str]], enable_thinking: bool = False
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        prefer_tools: bool = True,
+        enable_thinking: bool = False,
     ) -> list[int]:
+        tool_block = format_tools_system_block(tools or [], prefer_tools)
         parts: list[str] = []
-        for m in messages:
+        has_system = bool(messages and messages[0].get("role") == "system")
+        if not has_system and tool_block:
+            parts.append(f"<|im_start|>system\nYou are a helpful coding agent.{tool_block}<|im_end|>\n")
+
+        i = 0
+        n = len(messages)
+        while i < n:
+            m = messages[i]
             role = m.get("role", "user")
             content = m.get("content", "")
-            if role not in ("system", "user", "assistant", "tool"):
-                role = "user"
-            parts.append(f"<|im_start|>{role}\n{content}<|im_end|>\n")
+            if role == "system":
+                sys_body = content + (tool_block if i == 0 else "")
+                parts.append(f"<|im_start|>system\n{sys_body}<|im_end|>\n")
+                i += 1
+            elif role == "assistant":
+                tcs = m.get("tool_calls") or []
+                body = content
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") or {}
+                    nm = str(fn.get("name") or "")
+                    raw_args = fn.get("arguments", "{}")
+                    try:
+                        parsed_a = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    except Exception:
+                        parsed_a = {}
+                    call_json = json.dumps({"name": nm, "arguments": parsed_a}, ensure_ascii=False)
+                    if body and not body.endswith("\n"):
+                        body += "\n"
+                    body += f"<tool_call>\n{call_json}\n</tool_call>"
+                parts.append(f"<|im_start|>assistant\n{body}<|im_end|>\n")
+                i += 1
+            elif role == "tool":
+                # Qwen3 wraps consecutive tool responses inside a single user turn.
+                resps: list[str] = []
+                while i < n and messages[i].get("role") == "tool":
+                    tm = messages[i]
+                    tcontent = str(tm.get("content", ""))
+                    if len(tcontent) > 6000:
+                        tcontent = tcontent[:6000] + "\n...[truncated]"
+                    resps.append(f"<tool_response>\n{tcontent}\n</tool_response>")
+                    i += 1
+                parts.append("<|im_start|>user\n" + "\n".join(resps) + "<|im_end|>\n")
+            else:
+                parts.append(f"<|im_start|>user\n{content}<|im_end|>\n")
+                i += 1
+
         if enable_thinking:
             parts.append("<|im_start|>assistant\n")
         else:
@@ -122,27 +333,13 @@ class AlienCandleCudaEngine:
             self.lib.ac_cuda_llama_free(self.handle)
 
 
-def normalize_messages(raw_messages: Any) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
-    if not isinstance(raw_messages, list):
-        return out
-    for m in raw_messages:
-        if not isinstance(m, dict):
-            continue
-        role = str(m.get("role", "user"))
-        content = m.get("content", "")
-        if isinstance(content, list):
-            chunks = []
-            for part in content:
-                if isinstance(part, str):
-                    chunks.append(part)
-                elif isinstance(part, dict) and isinstance(part.get("text"), str):
-                    chunks.append(part["text"])
-            content = "\n".join(chunks)
-        elif not isinstance(content, str):
-            content = str(content)
-        out.append({"role": role, "content": content})
-    return out
+def _safe_prefix_hold(buf: str, tag: str) -> int:
+    """Return index up to which buf can be emitted without splitting a potential tag prefix."""
+    max_k = min(len(buf), len(tag) - 1)
+    for k in range(max_k, 0, -1):
+        if buf.endswith(tag[:k]):
+            return len(buf) - k
+    return len(buf)
 
 
 def make_handler(
@@ -150,6 +347,7 @@ def make_handler(
     model_id: str,
     backing_model: str,
     api_key: str,
+    prefer_tools_default: bool,
     metrics: dict[str, Any],
 ):
     class OpenAiHandler(BaseHTTPRequestHandler):
@@ -183,10 +381,13 @@ def make_handler(
                         "engine": "alien-candle-cuda",
                         "model": model_id,
                         "backing_weights": backing_model,
+                        "tool_calling": True,
+                        "prefer_tools": prefer_tools_default,
                         "max_context": engine.limit,
                         "load_ms": engine.load_ms,
                         "requests_total": metrics["requests"],
                         "tokens_generated_total": metrics["tokens"],
+                        "tool_calls_total": metrics["tool_calls"],
                     },
                 )
                 return
@@ -204,6 +405,7 @@ def make_handler(
                                 "meta": {
                                     "backing_weights": backing_model,
                                     "engine": "alien-candle-cuda",
+                                    "tool_calling": True,
                                     "context_window": engine.limit,
                                 },
                             }
@@ -259,21 +461,29 @@ def make_handler(
 
             req_model = str(req.get("model") or model_id)
             stream = bool(req.get("stream", False))
+            raw_tools = req.get("tools")
+            tools = raw_tools if isinstance(raw_tools, list) else []
+            tool_choice = req.get("tool_choice")
+            if tool_choice == "none":
+                tools = []
+            allowed = allowed_tool_names(tools)
+            prefer_tools = prefer_tools_default and bool(tools)
+
             max_tokens = max(
                 1,
-                min(int(req.get("max_tokens") or req.get("max_completion_tokens") or 512), 1024),
+                min(int(req.get("max_tokens") or req.get("max_completion_tokens") or 768), 1536),
             )
             msgs = normalize_messages(req.get("messages", []))
             if not msgs:
                 msgs = [{"role": "user", "content": "Hello"}]
 
-            ids = engine.encode_chat(msgs, enable_thinking=False)
+            ids = engine.encode_chat(msgs, tools=tools, prefer_tools=prefer_tools, enable_thinking=False)
             while len(ids) + max_tokens > engine.limit and len(msgs) > 1:
                 if msgs[0]["role"] == "system" and len(msgs) > 2:
                     msgs = [msgs[0]] + msgs[2:]
                 else:
                     msgs = msgs[1:]
-                ids = engine.encode_chat(msgs, enable_thinking=False)
+                ids = engine.encode_chat(msgs, tools=tools, prefer_tools=prefer_tools, enable_thinking=False)
             if len(ids) + max_tokens > engine.limit:
                 ids = ids[-(engine.limit - max_tokens) :]
 
@@ -309,14 +519,80 @@ def make_handler(
                     self.wfile.flush()
 
                 out_toks = 0
+                tool_count = 0
+                buf = ""
+                in_tool = False
                 try:
                     send_chunk({"role": "assistant"})
                     for piece, n in engine.generate(ids, max_tokens):
                         out_toks = n
-                        if piece:
+                        if not piece:
+                            continue
+                        if not tools:
                             send_chunk({"content": piece})
+                            continue
+                        buf += piece
+                        while buf:
+                            if not in_tool:
+                                idx = buf.find(TOOL_OPEN)
+                                if idx >= 0:
+                                    if idx > 0:
+                                        send_chunk({"content": buf[:idx]})
+                                    buf = buf[idx + len(TOOL_OPEN) :]
+                                    in_tool = True
+                                else:
+                                    cut = _safe_prefix_hold(buf, TOOL_OPEN)
+                                    if cut > 0:
+                                        send_chunk({"content": buf[:cut]})
+                                        buf = buf[cut:]
+                                    break
+                            else:
+                                end_idx = buf.find(TOOL_CLOSE)
+                                if end_idx >= 0:
+                                    raw_call = buf[:end_idx]
+                                    buf = buf[end_idx + len(TOOL_CLOSE) :]
+                                    in_tool = False
+                                    tc = parse_single_tool_call(raw_call, allowed)
+                                    if tc is not None:
+                                        tc_delta = {
+                                            "index": tool_count,
+                                            "id": tc["id"],
+                                            "type": "function",
+                                            "function": tc["function"],
+                                        }
+                                        tool_count += 1
+                                        metrics["tool_calls"] += 1
+                                        send_chunk({"tool_calls": [tc_delta]})
+                                    else:
+                                        send_chunk({"content": TOOL_OPEN + raw_call + TOOL_CLOSE})
+                                else:
+                                    break
+
+                    if buf:
+                        if in_tool:
+                            tc = parse_single_tool_call(buf, allowed)
+                            if tc is not None:
+                                tc_delta = {
+                                    "index": tool_count,
+                                    "id": tc["id"],
+                                    "type": "function",
+                                    "function": tc["function"],
+                                }
+                                tool_count += 1
+                                metrics["tool_calls"] += 1
+                                send_chunk({"tool_calls": [tc_delta]})
+                            else:
+                                send_chunk({"content": TOOL_OPEN + buf})
+                        else:
+                            send_chunk({"content": buf})
+
                     metrics["tokens"] += out_toks
-                    finish_reason = "length" if out_toks >= max_tokens else "stop"
+                    if tool_count > 0:
+                        finish_reason = "tool_calls"
+                    elif out_toks >= max_tokens:
+                        finish_reason = "length"
+                    else:
+                        finish_reason = "stop"
                     send_chunk(
                         {},
                         finish=finish_reason,
@@ -340,8 +616,19 @@ def make_handler(
                     chunks.append(piece)
             metrics["tokens"] += out_toks
             dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            full_text = "".join(chunks).strip()
-            finish_reason = "length" if out_toks >= max_tokens else "stop"
+            raw_text = "".join(chunks)
+            if tools:
+                clean_text, parsed_calls = extract_tool_calls(raw_text, allowed)
+            else:
+                clean_text, parsed_calls = raw_text.strip(), []
+            metrics["tool_calls"] += len(parsed_calls)
+            msg_obj: dict[str, Any] = {"role": "assistant", "content": clean_text}
+            if parsed_calls:
+                msg_obj["tool_calls"] = parsed_calls
+                finish_reason = "tool_calls"
+            else:
+                finish_reason = "length" if out_toks >= max_tokens else "stop"
+
             self._send_json(
                 200,
                 {
@@ -352,7 +639,7 @@ def make_handler(
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": full_text},
+                            "message": msg_obj,
                             "finish_reason": finish_reason,
                         }
                     ],
@@ -363,6 +650,7 @@ def make_handler(
                     },
                     "alien_candle": {
                         "backing_weights": backing_model,
+                        "tool_calling": True,
                         "elapsed_ms": dt_ms,
                         "tok_per_s": round(out_toks / max(dt_ms / 1000.0, 1e-6), 1),
                     },
@@ -374,7 +662,7 @@ def make_handler(
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Local Alien-Candle OpenAI-compatible HTTP/SSE server"
+        description="Local Alien-Candle OpenAI-compatible HTTP/SSE server with tool calling"
     )
     ap.add_argument(
         "--cuda-lib",
@@ -418,6 +706,11 @@ def main() -> None:
         default=os.environ.get("ALIEN_CANDLE_API_KEY", ""),
         help="Optional Bearer / x-api-key secret",
     )
+    ap.add_argument(
+        "--no-prefer-tools",
+        action="store_true",
+        help="Disable default tool-first system steering",
+    )
     args = ap.parse_args()
 
     if args.host not in ("127.0.0.1", "localhost"):
@@ -439,14 +732,21 @@ def main() -> None:
         cuda_bin_dir=Path(args.cuda_bin_dir) if args.cuda_bin_dir else None,
         max_ctx=args.max_context,
     )
-    metrics: dict[str, Any] = {"started_at": time.time(), "requests": 0, "tokens": 0}
+    metrics: dict[str, Any] = {
+        "started_at": time.time(),
+        "requests": 0,
+        "tokens": 0,
+        "tool_calls": 0,
+    }
+    prefer_tools_default = not args.no_prefer_tools
     handler_cls = make_handler(
-        engine, args.model_id, args.backing_model, args.api_key, metrics
+        engine, args.model_id, args.backing_model, args.api_key, prefer_tools_default, metrics
     )
     server = ThreadingHTTPServer((args.host, args.port), handler_cls)
     print(
         f"[READY] alien-candle bridge listening on http://{args.host}:{args.port} "
-        f"model={args.model_id} backing={args.backing_model} load_ms={engine.load_ms} max_ctx={engine.limit}",
+        f"model={args.model_id} backing={args.backing_model} tool_calling=true "
+        f"prefer_tools={prefer_tools_default} load_ms={engine.load_ms} max_ctx={engine.limit}",
         flush=True,
     )
     try:

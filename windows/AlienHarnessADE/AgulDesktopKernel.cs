@@ -410,7 +410,7 @@ namespace AlienHarnessADE
         pl.Mode = "fork-from-thread";
         pl.ParentId = currentSessionId;
         pl.SessionId = "fork-" + schedId + "-" + nowSec;
-        pl.RpcPrelude = "/fork";
+        pl.RpcPrelude = "/fork " + pl.SessionId;
       }
       else if (sessionMode == "current-thread")
       {

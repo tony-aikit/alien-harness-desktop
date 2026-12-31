@@ -1,4 +1,5 @@
-// windows/AlienHarnessADE/Stores.cs -- Sessions (with Fork), Model Catalog, Automation Scheduler, and Repo Maintainer stores (C# 5).
+// windows/AlienHarnessADE/Stores.cs -- Multi-session persistence (with full messages & tool calls),
+// Model Catalog (user config.json + repo config), Automation Scheduler, and Repo Maintainer stores (C# 5).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -51,14 +52,16 @@ namespace AlienHarnessADE
 
     public ADESessionItem Current
     {
-      get
+      get { return FindById(SelectedSessionId) ?? (Sessions.Count > 0 ? Sessions[0] : null); }
+    }
+
+    public ADESessionItem FindById(string id)
+    {
+      for (int i = 0; i < Sessions.Count; i++)
       {
-        for (int i = 0; i < Sessions.Count; i++)
-        {
-          if (Sessions[i].Id == SelectedSessionId) return Sessions[i];
-        }
-        return Sessions.Count > 0 ? Sessions[0] : null;
+        if (Sessions[i].Id == id) return Sessions[i];
       }
+      return null;
     }
 
     public ADESessionItem CreateNewSession(string title, string workspace, string model, string parentId, string mode)
@@ -80,12 +83,7 @@ namespace AlienHarnessADE
 
     public ADESessionItem ForkSession(string sourceId, string customId, string titleOverride)
     {
-      ADESessionItem src = null;
-      for (int i = 0; i < Sessions.Count; i++)
-      {
-        if (Sessions[i].Id == sourceId) { src = Sessions[i]; break; }
-      }
-      if (src == null) src = Current;
+      ADESessionItem src = FindById(sourceId) ?? Current;
       if (src == null) return CreateNewSession(titleOverride ?? "Forked Session", "", "alien-candle/muse-ember-1.1", "", "new-session");
       ADESessionItem forked = new ADESessionItem();
       forked.Id = string.IsNullOrEmpty(customId) ? ("fork-" + Guid.NewGuid().ToString("N").Substring(0, 6)) : customId;
@@ -102,6 +100,15 @@ namespace AlienHarnessADE
         copy.Reasoning = m.Reasoning;
         copy.ModelLabel = m.ModelLabel;
         copy.ToolSummary = m.ToolSummary;
+        copy.TurnCachePct = m.TurnCachePct;
+        for (int j = 0; j < m.ToolCalls.Count; j++)
+        {
+          ADEToolCallStep tc = m.ToolCalls[j];
+          ADEToolCallStep tcCopy = new ADEToolCallStep(tc.Id, tc.Name, tc.Description, tc.ArgsJson);
+          tcCopy.Status = tc.Status;
+          tcCopy.Output = tc.Output;
+          copy.ToolCalls.Add(tcCopy);
+        }
         forked.Messages.Add(copy);
       }
       forked.MessageCount = forked.Messages.Count;
@@ -112,19 +119,33 @@ namespace AlienHarnessADE
       return forked;
     }
 
-    public void SyncMessagesFromClient(List<ADEChatMsg> msgs)
+    public bool DeleteSession(string id)
     {
-      ADESessionItem cur = Current;
-      if (cur == null) return;
-      cur.Messages.Clear();
-      for (int i = 0; i < msgs.Count; i++) cur.Messages.Add(msgs[i]);
-      cur.MessageCount = cur.Messages.Count;
-      cur.LastActiveEpoch = NowEpoch();
+      if (Sessions.Count <= 1) return false;
+      int idx = -1;
+      for (int i = 0; i < Sessions.Count; i++) { if (Sessions[i].Id == id) { idx = i; break; } }
+      if (idx < 0) return false;
+      Sessions.RemoveAt(idx);
+      if (SelectedSessionId == id && Sessions.Count > 0) SelectedSessionId = Sessions[0].Id;
+      Save();
+      Notify();
+      return true;
+    }
+
+    public void SyncMessagesForSession(string sessionId, List<ADEChatMsg> msgs)
+    {
+      ADESessionItem item = FindById(sessionId);
+      if (item == null) return;
+      item.Messages.Clear();
+      for (int i = 0; i < msgs.Count; i++) item.Messages.Add(msgs[i]);
+      item.MessageCount = item.Messages.Count;
+      item.LastActiveEpoch = NowEpoch();
       Save();
     }
 
     public void SelectSession(string id)
     {
+      if (FindById(id) == null) return;
       SelectedSessionId = id;
       Notify();
     }
@@ -147,6 +168,35 @@ namespace AlienHarnessADE
           d["messageCount"] = s.MessageCount;
           d["archived"] = s.Archived;
           d["lastActiveEpoch"] = s.LastActiveEpoch;
+          List<object> mArr = new List<object>();
+          int start = Math.Max(0, s.Messages.Count - 60);
+          for (int k = start; k < s.Messages.Count; k++)
+          {
+            ADEChatMsg m = s.Messages[k];
+            Dictionary<string, object> md = new Dictionary<string, object>();
+            md["role"] = m.Role;
+            md["content"] = m.Content;
+            md["reasoning"] = m.Reasoning;
+            md["modelLabel"] = m.ModelLabel;
+            md["toolSummary"] = m.ToolSummary;
+            md["turnCachePct"] = m.TurnCachePct;
+            List<object> tArr = new List<object>();
+            for (int j = 0; j < m.ToolCalls.Count; j++)
+            {
+              ADEToolCallStep tc = m.ToolCalls[j];
+              Dictionary<string, object> td = new Dictionary<string, object>();
+              td["id"] = tc.Id;
+              td["name"] = tc.Name;
+              td["description"] = tc.Description;
+              td["argsJson"] = tc.ArgsJson;
+              td["status"] = tc.Status;
+              td["output"] = tc.Output.Length > 1000 ? tc.Output.Substring(0, 1000) : tc.Output;
+              tArr.Add(td);
+            }
+            md["toolCalls"] = tArr;
+            mArr.Add(md);
+          }
+          d["messages"] = mArr;
           arr.Add(d);
         }
         File.WriteAllText(_filePath, JsonLite.Stringify(arr), new UTF8Encoding(false));
@@ -175,6 +225,39 @@ namespace AlienHarnessADE
           s.MessageCount = JsonLite.GetInt(d, "messageCount", 0);
           s.Archived = JsonLite.GetBool(d, "archived", false);
           s.LastActiveEpoch = JsonLite.GetInt(d, "lastActiveEpoch", 0);
+          List<object> mArr = JsonLite.GetList(d, "messages");
+          if (mArr != null)
+          {
+            for (int k = 0; k < mArr.Count; k++)
+            {
+              Dictionary<string, object> md = mArr[k] as Dictionary<string, object>;
+              if (md == null) continue;
+              ADEChatMsg m = new ADEChatMsg(JsonLite.GetStr(md, "role", "assistant"), JsonLite.GetStr(md, "content", ""));
+              m.Reasoning = JsonLite.GetStr(md, "reasoning", "");
+              m.ModelLabel = JsonLite.GetStr(md, "modelLabel", "");
+              m.ToolSummary = JsonLite.GetStr(md, "toolSummary", "");
+              m.TurnCachePct = JsonLite.GetInt(md, "turnCachePct", 0);
+              List<object> tArr = JsonLite.GetList(md, "toolCalls");
+              if (tArr != null)
+              {
+                for (int j = 0; j < tArr.Count; j++)
+                {
+                  Dictionary<string, object> td = tArr[j] as Dictionary<string, object>;
+                  if (td == null) continue;
+                  ADEToolCallStep tc = new ADEToolCallStep(
+                    JsonLite.GetStr(td, "id", ""),
+                    JsonLite.GetStr(td, "name", "tool"),
+                    JsonLite.GetStr(td, "description", ""),
+                    JsonLite.GetStr(td, "argsJson", "{}"));
+                  tc.Status = JsonLite.GetStr(td, "status", "ok");
+                  tc.Output = JsonLite.GetStr(td, "output", "");
+                  m.ToolCalls.Add(tc);
+                }
+              }
+              s.Messages.Add(m);
+            }
+            s.MessageCount = s.Messages.Count;
+          }
           Sessions.Add(s);
         }
       }

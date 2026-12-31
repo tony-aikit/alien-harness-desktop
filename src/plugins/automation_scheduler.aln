@@ -150,11 +150,12 @@
           (has-cur (fx> (len current-session-id) 0)))
       (cond
         ((and (eq mode 'fork-from-thread) has-cur)
-         (make-schedulesessionplan
-           'fork-from-thread
-           current-session-id
-           (cat "fork-" sched-id "-" (str now-sec))
-           "/fork"))
+         (let ((sid (cat "fork-" sched-id "-" (str now-sec))))
+           (make-schedulesessionplan
+             'fork-from-thread
+             current-session-id
+             sid
+             (cat "/fork " sid))))
         ((or (eq mode 'new-session) (eq mode 'fork-from-thread))
          (make-schedulesessionplan
            'new-session

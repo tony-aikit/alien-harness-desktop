@@ -78,8 +78,10 @@ if (-not $SkipSmoke) {
   if ($EffHarness -ne "" -and (Test-Path $EffHarness)) {
     & $OutExe --smoke-rpc --workspace $RepoRoot --kernel $CliBin --harness $EffHarness
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $OutExe --smoke-multisession --workspace $RepoRoot --kernel $CliBin --harness $EffHarness
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   } else {
-    Write-Output "[SKIP] win-smoke-rpc: HARNESS_BIN not configured"
+    Write-Output "[SKIP] win-smoke-rpc & multisession: HARNESS_BIN not configured"
   }
 
   $WinArgs = @("--verify-window", "--workspace", $RepoRoot, "--kernel", $CliBin)

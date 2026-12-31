@@ -37,26 +37,26 @@ namespace AlienHarnessADE
           Console.Error.WriteLine("[FAIL] smoke-kernel: Pure-Alien AGUL kernel inactive");
           return 1;
         }
-        AgulLayoutResult lay = kernel.SolveLayout(1380, 276, 340, true, true);
+        AgulLayoutResult lay = kernel.SolveLayout(1400, 276, 356, true, true);
         AgulSessionPlan sp = kernel.SchedPlanSession("audit", "fork-from-thread", "sess-main", 1700);
         AgulMaintVerdict mv = kernel.MaintVerdict(2500, 10000, 9397, 0);
         Dictionary<string, object> surf = kernel.SurfaceSpec("alien-touch-windows");
         Dictionary<string, object> devMem = kernel.DevMemVerdict(4194304, 8388608, 0);
         Dictionary<string, object> devCx = kernel.DevComplexityVerdict(4, 6, 1, 1, 40, 55, false);
         bool ok = lay.Valid && lay.CenterWidth >= 360
-          && sp.Mode == "fork-from-thread" && sp.RpcPrelude == "/fork"
+          && sp.Mode == "fork-from-thread" && sp.RpcPrelude == "/fork fork-audit-1700"
           && mv.Verdict == "pass"
           && surf != null && JsonLite.GetBool(surf, "targetValid", false) && JsonLite.GetInt(surf, "paneCount", 0) == 13
           && devMem != null && JsonLite.GetBool(devMem, "pass", false)
           && devCx != null && JsonLite.GetBool(devCx, "pass", false);
         if (!ok)
         {
-          Console.Error.WriteLine("[FAIL] smoke-kernel: invariant check failed");
+          Console.Error.WriteLine("[FAIL] smoke-kernel: invariant check failed prelude=" + sp.RpcPrelude);
           return 1;
         }
         Console.WriteLine("[PASS] win-smoke-kernel: engine=agul-desktop-pure-alien layout=" +
           lay.LeftWidth + "/" + lay.CenterWidth + "/" + lay.RightWidth +
-          " sched_fork=" + sp.SessionId + " verdict=" + mv.Verdict);
+          " sched_fork=" + sp.RpcPrelude + " verdict=" + mv.Verdict);
         return 0;
       }
     }
@@ -69,10 +69,10 @@ namespace AlienHarnessADE
         Console.Error.WriteLine("[FAIL] win-smoke-touch: bad initial state");
         return 1;
       }
-      st.Update(1, null);  // Dark -> Light
-      st.Update(3, null);  // Mode -> Act
-      st.Update(15, null); // Action Card -> APPROVED
-      st.Update(19, null); // Goal +10% -> 77
+      st.Update(1, null);
+      st.Update(3, null);
+      st.Update(15, null);
+      st.Update(19, null);
       st.Update(18, "audit vitals");
       bool ok = !st.IsDark && st.ModeName == "Act" && st.CardStatusText == "APPROVED" &&
                 st.GoalPct == 77 && st.Prompt == "audit vitals" &&
@@ -112,7 +112,7 @@ namespace AlienHarnessADE
           };
           AgulSessionPlan p1 = auto.RunNow("repo-maintainer-self-audit");
           bool ok = p1 != null && captured != null && p1.Mode == "fork-from-thread" &&
-                    p1.ParentId == mainId && p1.RpcPrelude == "/fork" &&
+                    p1.ParentId == mainId && p1.RpcPrelude == ("/fork " + p1.SessionId) &&
                     sessions.Sessions.Count == 2 && sessions.Current.ParentSessionId == mainId;
           if (!ok)
           {
@@ -133,7 +133,7 @@ namespace AlienHarnessADE
             return 1;
           }
           Console.WriteLine("[PASS] win-smoke-schedule: fork_from=" + mainId + " -> " + p1.SessionId +
-            ", new_session=" + p2.SessionId + ", total_sessions=" + sessions.Sessions.Count);
+            " (prelude=" + p1.RpcPrelude + "), new_session=" + p2.SessionId + ", total_sessions=" + sessions.Sessions.Count);
           return 0;
         }
       }
@@ -177,6 +177,60 @@ namespace AlienHarnessADE
       }
     }
 
+    private static int SmokeMultiSession(string workspace, string kernelPath, string harnessPath)
+    {
+      string bin = HarnessRpcClient.LocateHarnessBinary(workspace, harnessPath);
+      if (string.IsNullOrEmpty(bin))
+      {
+        Console.Error.WriteLine("[FAIL] win-smoke-multisession: harness binary not found");
+        return 1;
+      }
+      string tmpCfg = Path.Combine(Path.GetTempPath(), "ade_win_ms_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+      Directory.CreateDirectory(tmpCfg);
+      try
+      {
+        using (AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath))
+        using (SessionRpcPool pool = new SessionRpcPool(workspace, bin, kernel, null))
+        {
+          ModelCatalogStore catalog = new ModelCatalogStore(workspace);
+          SessionStore sessions = new SessionStore(workspace, catalog.Active.Label, tmpCfg);
+          ADESessionItem s1 = sessions.Current;
+          ADESessionItem s2 = sessions.CreateNewSession("Parallel Session B", workspace, catalog.Active.Label, "", "new-session");
+          HarnessRpcClient c1 = pool.GetOrCreate(s1, catalog.Active, "plan", true);
+          HarnessRpcClient c2 = pool.GetOrCreate(s2, catalog.Active, "plan", true);
+          int waited = 0;
+          while (waited < 5000 && (c1.SessionId == "disconnected" || c2.SessionId == "disconnected"))
+          {
+            Thread.Sleep(50);
+            waited += 50;
+          }
+          bool ok = pool.ActiveCount == 2 && c1.Connected && c2.Connected &&
+                    c1.SessionId != "disconnected" && c2.SessionId != "disconnected" &&
+                    c1.SessionId != c2.SessionId;
+          if (!ok)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-multisession: s1=" + c1.SessionId + " s2=" + c2.SessionId);
+            return 1;
+          }
+          // Verify tool description helper & persistence round-trip.
+          Dictionary<string, object> readArgs = new Dictionary<string, object>();
+          readArgs["path"] = "README.md";
+          string desc = HarnessRpcClient.DescribeToolCall("read", readArgs);
+          if (desc.IndexOf("README.md", StringComparison.Ordinal) < 0)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-multisession: bad tool desc: " + desc);
+            return 1;
+          }
+          Console.WriteLine("[PASS] win-smoke-multisession: pool=2 live distinct sessions (" + c1.SessionId + " != " + c2.SessionId + "), tool_desc=\"" + desc + "\"");
+          return 0;
+        }
+      }
+      finally
+      {
+        try { Directory.Delete(tmpCfg, true); } catch { }
+      }
+    }
+
     private static int VerifyWindow(string workspace, string kernelPath, string harnessPath, string snapshotPath, string leftTab, string rightTab)
     {
       string tmpCfg = Path.Combine(Path.GetTempPath(), "ade_win_ui_" + Guid.NewGuid().ToString("N").Substring(0, 6));
@@ -190,17 +244,17 @@ namespace AlienHarnessADE
         SessionStore sessions = new SessionStore(workspace, catalog.Active.Label, tmpCfg);
         AutomationStore auto = new AutomationStore(kernel, tmpCfg);
         RepoMaintainerStore maint = new RepoMaintainerStore(workspace, kernel);
-        HarnessRpcClient client = new HarnessRpcClient(workspace, kernel, delegate(Action a)
+        SessionRpcPool pool = new SessionRpcPool(workspace, harnessPath, kernel, delegate(Action a)
         {
           app.Dispatcher.BeginInvoke(a);
         });
-        MainWindow win = new MainWindow(workspace, harnessPath, kernel, client, sessions, catalog, auto, maint, true);
+        MainWindow win = new MainWindow(workspace, harnessPath, kernel, pool, sessions, catalog, auto, maint, true, false);
         win.WindowStartupLocation = WindowStartupLocation.Manual;
         win.Left = -3000;
         win.Top = -3000;
         win.ShowInTaskbar = false;
         win.Show();
-        win.ApplyAgulLayout(1380);
+        win.ApplyAgulLayout(1400);
         win.SelectTabs(leftTab, rightTab);
         if (!string.IsNullOrEmpty(snapshotPath))
         {
@@ -208,7 +262,7 @@ namespace AlienHarnessADE
         }
         AgulLayoutResult lay = win.LastLayout;
         win.Close();
-        client.Dispose();
+        pool.Dispose();
         kernel.Dispose();
         app.Shutdown();
         if (lay == null || !lay.Valid || lay.CenterWidth < 360)
@@ -216,7 +270,7 @@ namespace AlienHarnessADE
           Console.Error.WriteLine("[FAIL] win-verify-window: AGUL layout invalid");
           return 1;
         }
-        Console.WriteLine("[PASS] win-verify-window: 1380x860 AGUL=" + lay.LeftWidth + "/" + lay.CenterWidth + "/" + lay.RightWidth +
+        Console.WriteLine("[PASS] win-verify-window: 1400x860 AGUL=" + lay.LeftWidth + "/" + lay.CenterWidth + "/" + lay.RightWidth +
           (string.IsNullOrEmpty(snapshotPath) ? "" : (" snapshot=" + snapshotPath)));
         return 0;
       }
@@ -254,6 +308,7 @@ namespace AlienHarnessADE
       if (HasFlag(args, "--smoke-touch")) return SmokeTouch();
       if (HasFlag(args, "--smoke-schedule")) return SmokeSchedule(workspace, kernelPath);
       if (HasFlag(args, "--smoke-rpc")) return SmokeRpc(workspace, kernelPath, harnessPath);
+      if (HasFlag(args, "--smoke-multisession")) return SmokeMultiSession(workspace, kernelPath, harnessPath);
       if (HasFlag(args, "--verify-window")) return VerifyWindow(workspace, kernelPath, harnessPath, snapshotPath, leftTab, rightTab);
 
       Application app = new Application();
@@ -263,22 +318,13 @@ namespace AlienHarnessADE
       AutomationStore auto = new AutomationStore(kernel, null);
       RepoMaintainerStore maint = new RepoMaintainerStore(workspace, kernel);
       string resolvedHarness = HarnessRpcClient.LocateHarnessBinary(workspace, harnessPath);
-      HarnessRpcClient client = new HarnessRpcClient(workspace, kernel, delegate(Action a)
+      SessionRpcPool pool = new SessionRpcPool(workspace, resolvedHarness, kernel, delegate(Action a)
       {
         app.Dispatcher.BeginInvoke(a);
       });
-      client.Provider = catalog.Active.Provider;
-      client.ModelId = catalog.Active.Model;
-      client.ApiBase = catalog.Active.ApiBase;
-      client.ApiDialect = catalog.Active.ApiDialect;
-      client.ApiKeyEnv = catalog.Active.ApiKeyEnv;
 
       bool demo = HasFlag(args, "--demo-chat");
-      MainWindow win = new MainWindow(workspace, resolvedHarness, kernel, client, sessions, catalog, auto, maint, demo);
-      if (!string.IsNullOrEmpty(resolvedHarness))
-      {
-        client.Connect(resolvedHarness, null);
-      }
+      MainWindow win = new MainWindow(workspace, resolvedHarness, kernel, pool, sessions, catalog, auto, maint, demo, !string.IsNullOrEmpty(resolvedHarness));
       app.Run(win);
       return 0;
     }

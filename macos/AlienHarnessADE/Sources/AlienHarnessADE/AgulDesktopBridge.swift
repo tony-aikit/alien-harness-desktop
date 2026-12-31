@@ -402,7 +402,8 @@ public final class AgulDesktopKernel: @unchecked Sendable {
       return AgulSessionPlan(mode: mode, parentId: parentId, sessionId: sessionId, rpcPrelude: rpcPrelude)
     }
     if sessionMode == "fork-from-thread" && !currentSessionId.isEmpty {
-      return AgulSessionPlan(mode: "fork-from-thread", parentId: currentSessionId, sessionId: "fork-\(schedId)-\(nowSec)", rpcPrelude: "/fork")
+      let sid = "fork-\(schedId)-\(nowSec)"
+      return AgulSessionPlan(mode: "fork-from-thread", parentId: currentSessionId, sessionId: sid, rpcPrelude: "/fork \(sid)")
     }
     if sessionMode == "current-thread" {
       return AgulSessionPlan(mode: "current-thread", parentId: currentSessionId, sessionId: currentSessionId, rpcPrelude: "")

@@ -443,7 +443,7 @@
            (fx>= (string-find r22 "\"nextStage\":\"ssot-audit\"" 0) 0)
            (fx>= (string-find r22 "\"trailerOk\":true" 0) 0)
            (fx>= (string-find r23 "\"liveLlmEnabled\":true" 0) 0)
-           (fx>= (string-find r24 "\"rpcPrelude\":\"/fork\"" 0) 0)
+           (fx>= (string-find r24 "\"rpcPrelude\":\"/fork fork-audit-1700\"" 0) 0)
            (fx>= (string-find r24 "\"sessionId\":\"fork-audit-1700\"" 0) 0)
            (fx>= (string-find r25 "\"targetValid\":true" 0) 0)
            (fx>= (string-find r25 "\"paneCount\":13" 0) 0))))
