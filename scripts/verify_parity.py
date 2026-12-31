@@ -482,9 +482,10 @@ def main() -> None:
         receipts["runtime"] = check_runtime_and_budgets()
         receipts["pit"] = check_pit_summary()
 
-    out_path = ROOT / "build" / "verify_receipts.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(receipts, indent=2) + "\n", encoding="utf-8")
+    if not args.hygiene_only:
+        out_path = ROOT / "build" / "verify_receipts.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(receipts, indent=2) + "\n", encoding="utf-8")
     print("[PASS] agul-desktop-parity-verifier completed")
 
 
