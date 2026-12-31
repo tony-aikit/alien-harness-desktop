@@ -55,7 +55,7 @@
                              (api-base str) (api-dialect str) (api-key-env str)
                              (has-key bool) (workspace str))
       -> (pair rr/PromptRoute rr/ConnectPlan)
-    (let* ((can-live (or has-key (equal provider "ollama")))
+    (let* ((can-live (or has-key (equal provider "ollama") (equal provider "alien-candle")))
            (route (rr/route-user-prompt prompt can-live workspace 1 8))
            (act (rr/promptroute-action route))
            (use-live-args (or (eq act 'send-live-goal) (eq act 'send-live-prompt)))

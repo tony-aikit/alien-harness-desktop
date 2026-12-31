@@ -1,34 +1,59 @@
 # AGENTS.md -- alien-harness-desktop
 
-Pure-Alien Native Desktop ADE and clean-room plugins built with AGUL Desktop IR,
-AlienTouch (`AM_PROFILE_UI_V1`), native macOS Swift 6 / SwiftUI, and live
-`alien-harness --mode rpc`.
+Pure-Alien Native Desktop ADE, clean-room plugin suite (13 leaf plugins), and
+built-in default Repo Maintainer built with AGUL Desktop IR, AlienTouch
+(`AM_PROFILE_UI_V1`), native macOS Swift 6 / SwiftUI, local Alien-Candle
+inference (`muse-ember-1.1` custom profile), and live `alien-harness --mode rpc`.
+
+## Canonical Standards and Doctrines
+
+Read these upstream and repository doctrine documents before making changes:
+
+- Alien Upstream AGENTS: `https://github.com/alienlang/alien/blob/main/AGENTS.md`
+- Alien Performance Playbook: `https://github.com/alienlang/alien/blob/main/docs/agent-roles/perf.md`
+- Alien Reviewer Playbook: `https://github.com/alienlang/alien/blob/main/docs/agent-roles/reviewer.md`
+- Alien Docs and CI Playbook: `https://github.com/alienlang/alien/blob/main/docs/agent-roles/docs-ci.md`
+- Repository Doctrine (AI Kit Studio D-00..D-07 / BP-M1..BP-M14 + Redteam Doctrine + Maintainer Contract): [docs/DOCTRINE.md](docs/DOCTRINE.md)
 
 ## Rules
 
-1. **Clean-room only**: Re-implement behavior from audited capability/UX contracts
-   only. Zero verbatim copy of JS/CSS/SVG/icons/brand assets from external apps.
-2. **Privacy**: Never commit internal/private repository names, issue IDs, or
-   credentials.
-3. **Pure-Alien discipline**:
-   - All `.aln` files must be strict 7-bit ASCII.
-   - `<= 3000` lines per file, `<= 150` lines per function.
-   - Every handwritten `.aln` file must pass `alien-fmt --check`.
-   - Every pure leaf plugin (`src/plugins/*.aln`) and emitted IR
-     (`src/ade/ade_surface_ir.aln`) must pass
-     `alien --check-only --strict-types --caps none`.
-   - Every pure leaf plugin must pass mutation testing (`alien-pit`) at
-     `>= 9000 bps` with `0` unviable mutants.
-   - Companion tests must pass under both `-O2` and `--gc-size 65536`.
+- Clean-room only: Re-implement behavior from audited capability/UX contracts
+  only. Zero verbatim copy of JS/CSS/SVG/icons/brand assets from external apps.
+- Public scope and privacy: Never commit private org/repo names, internal issue
+  IDs, credentials, or hardcoded local filesystem paths. Discover binaries via
+  env vars, `$HOME`, or `PATH`.
+- Zero-C rule: Write zero new C/C++ files (`.c/.cc/.cpp/.cxx/.h/.hpp`).
+- Pure-Alien discipline:
+  - All `.aln` files must be strict 7-bit ASCII with LF line endings.
+  - At most 3000 lines per file, at most 150 lines per function (target
+    80-100) with a `;;` docblock directly above each function, and at most 50
+    tracked files per directory.
+  - Every handwritten `.aln` file must pass `alien-fmt --check`.
+  - All 13 pure leaf plugins (`src/plugins/*.aln`), 4 pure AGUL modules
+    (`src/agul/*.aln`), and emitted IR (`src/ade/ade_surface_ir.aln`) must pass
+    `alien --check-only --strict-types --caps none`.
+  - Every pure leaf plugin must pass mutation testing (`alien-pit`) at
+    `>= 9000 bps` with `0` unviable mutants.
+  - Companion tests must pass under both `-O2` and `--gc-size 65536`.
+- Built-in Repo Maintainer safety:
+  - Upstream (`tuannx/alien-harness-desktop`) is strictly read-only.
+  - Dry-run is enabled by default; fork-only writes use `auto/*`, `fix/*`,
+    `feat/*`, or `maint/*` branches and never open Draft PRs (`BP-M11`).
+  - Every commit carries an independent review trailer:
+    `Reviewed-By: <model>[, ...] (0C/0H/0M[/NL])`.
+  - Pin exact upstream compiler SHA in `ALIEN_REV` and govern non-`.aln` paths
+    in `.alien-repo.sexp`.
 
 ## Commands
 
-- `make agul-emit` -- Regenerate `agul/ade_spec.json`, `src/ade/ade_surface_ir.aln`, and `docs/dsh_parity_matrix.json`.
-- `make fmt-check` -- Run `alien-fmt --check` on handwritten `.aln` files.
-- `make check` -- Strict typecheck (`--caps none`) on all leaf plugins and emitted IR.
-- `make test` -- Compile and run all `tests/pit_*_test.aln` suites under `-O2` and `--gc-size 65536`.
-- `make pit` -- Run mutation testing (`alien-pit`) across all 6 pure leaf plugins (`>= 9000 bps`, `0` unviable).
-- `make touch-emit` -- Emit `build/ade_touch_ui.ambc`, headless Swift package, and macOS SwiftUI codegen.
-- `make swift-build` -- Build `macos/AlienHarnessADE` in release mode and run `--smoke-rpc`.
-- `make e2e` -- Build `build/alien-harness-desktop` and run `--check-spec`, `--rpc-smoke`, and `--bench`.
-- `make verify` -- Run the full `scripts/verify_parity.py` gate.
+- `make agul-emit` -- Regenerate `src/ade/ade_surface_ir.aln` via Pure-Alien CLI.
+- `make sync-models` -- Sync `config/models_registry.json` from `models.dev` (preserving `meta` and `alien-candle`).
+- `make fmt-check` -- Run `alien-fmt --check` on all handwritten `.aln` files.
+- `make check` -- Strict `--caps none` typecheck on all 13 leaf plugins, 4 AGUL modules, and emitted IR.
+- `make test` -- Compile and run all AGUL and `tests/pit_*_test.aln` suites under `-O2` and `--gc-size 65536`.
+- `make pit` -- Run cross-platform mutation testing (`scripts/run_pit.py`, `>= 9000 bps`, `0` unviable) across all 13 pure leaf plugins.
+- `make maintain-self` -- Run built-in Repo Maintainer dry-run self-audit with `config/muse_ember_alien_candle.json`.
+- `make vitals` -- Evaluate 7-axis `vitals/current_vitals.json` and deterministic `vitals/verdict.json`.
+- `make doctrine-kpis` -- Measure live AI Kit Studio + Redteam + Alien upstream doctrine KPIs.
+- `make e2e` -- Build `build/alien-harness-desktop` and run `--check-spec`, `--kernel-smoke`, `--maintain-self`, `--rpc-smoke`, and `--acp-smoke`.
+- `make verify` -- Run cross-platform `scripts/verify_parity.py` gate (reports `[SKIP]` for unavailable host tools, never fake PASS).

@@ -34,6 +34,8 @@
                                         "openai" "DEEPSEEK_API_KEY" t "act" "/ws"))
          (p-ollama (rr/build-harness-argv "ollama" "gpt-oss:120b" ""
                                           "openai" "" nil "architect" "/ws"))
+         (p-candle (rr/build-harness-argv "alien-candle" "muse-ember-1.1" "http://127.0.0.1:18461/v1"
+                                          "openai" "ALIEN_CANDLE_API_KEY" nil "plan" "/ws"))
          (p-no-env (rr/build-harness-argv "openai" "gpt-5" "https://api.openai.com/v1"
                                           "openai" "" t "review" "/ws")))
     (and (assert-true (not (rr/connectplan-live-llm p-off)) "argv-off-not-live")
@@ -53,6 +55,10 @@
          (assert-true (rr/connectplan-live-llm p-ollama) "argv-ollama-live")
          (assert-true (rr/connectplan-writable p-ollama) "argv-ollama-arch-writable")
          (assert-true (not (has-arg? (rr/connectplan-args p-ollama) "--api-base")) "argv-ollama-skip-empty-base")
+         (assert-true (rr/connectplan-live-llm p-candle) "argv-candle-live")
+         (assert-true (has-arg? (rr/connectplan-args p-candle) "openai") "argv-candle-wire-openai")
+         (assert-true (has-arg? (rr/connectplan-args p-candle) "muse-ember-1.1") "argv-candle-muse-model")
+         (assert-true (has-arg? (rr/connectplan-args p-candle) "--api-base") "argv-candle-has-base")
          (assert-true (not (has-arg? (rr/connectplan-args p-no-env) "--api-key-env")) "argv-skip-empty-key-env")
          (assert-true (not (rr/connectplan-writable p-no-env)) "argv-review-not-writable"))))
 

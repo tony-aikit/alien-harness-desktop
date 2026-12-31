@@ -76,6 +76,15 @@ public final class AutomationStore {
     } else {
       self.tasks = [
         ADEScheduleTask(
+          id: "repo-maintainer-self-audit",
+          title: "Repo Maintainer self-dogfood dry-run audit",
+          cron: "0 9 * * 1",
+          prompt: "Run /verify and dry-run Repo Maintainer vitals audit on this fork.",
+          enabled: true,
+          lastRunEpoch: 0,
+          intervalSec: 86400
+        ),
+        ADEScheduleTask(
           id: "weekly-audit",
           title: "Weekly repository audit",
           cron: "0 17 * * 5",

@@ -301,6 +301,8 @@ public final class ModelCatalogStore {
     vars.insert("OPENAI_API_KEY")
     vars.insert("ANTHROPIC_API_KEY")
     vars.insert("GEMINI_API_KEY")
+    vars.insert("META_API_KEY")
+    vars.insert("ALIEN_CANDLE_API_KEY")
     return vars.filter { !$0.isEmpty }
   }
 
@@ -375,6 +377,8 @@ public final class ModelCatalogStore {
     case "together", "togetherai": return ("openai", "https://api.together.xyz/v1", "TOGETHER_API_KEY")
     case "xai": return ("openai", "https://api.x.ai/v1", "XAI_API_KEY")
     case "ollama", "ollama-cloud": return ("openai", "http://127.0.0.1:11434/v1", "OLLAMA_API_KEY")
+    case "meta": return ("openai", "https://api.meta.ai/v1", "META_API_KEY")
+    case "alien-candle": return ("openai", "http://127.0.0.1:18461/v1", "ALIEN_CANDLE_API_KEY")
     default: return ("openai", "", "\(id.uppercased().replacingOccurrences(of: "-", with: "_"))_API_KEY")
     }
   }
@@ -383,7 +387,7 @@ public final class ModelCatalogStore {
     guard let root = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
       throw NSError(domain: "ModelCatalog", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid JSON root"])
     }
-    let preferredOrder = ["deepseek", "anthropic", "openai", "google", "openrouter", "groq", "mistral", "togetherai", "xai", "ollama-cloud"]
+    let preferredOrder = ["deepseek", "anthropic", "openai", "google", "openrouter", "groq", "mistral", "togetherai", "xai", "ollama-cloud", "meta"]
     var result: [CatalogProvider] = []
 
     for upId in preferredOrder {
@@ -438,8 +442,38 @@ public final class ModelCatalogStore {
       ))
     }
 
+    result.append(Self.alienCandleProvider)
     return (result, root.count)
   }
+
+  public static let alienCandleProvider = CatalogProvider(
+    id: "alien-candle",
+    name: "Alien Candle (Local GPU/WASM)",
+    dialect: "openai",
+    apiBase: "http://127.0.0.1:18461/v1",
+    envKey: "ALIEN_CANDLE_API_KEY",
+    doc: "https://github.com/alienlang/alien",
+    models: [
+      CatalogModel(
+        id: "muse-ember-1.1",
+        name: "Muse Ember 1.1 (Alien-Candle Local Profile)",
+        contextWindow: 1_048_576,
+        maxOutput: 524_288,
+        reasoning: true,
+        toolCall: true,
+        vision: false
+      ),
+      CatalogModel(
+        id: "qwen3-4b",
+        name: "Qwen3-4B (Alien-Candle CUDA)",
+        contextWindow: 32_768,
+        maxOutput: 8_192,
+        reasoning: true,
+        toolCall: true,
+        vision: false
+      ),
+    ]
+  )
 
   public static let builtinDefaults: [CatalogProvider] = [
     CatalogProvider(
@@ -520,5 +554,6 @@ public final class ModelCatalogStore {
         CatalogModel(id: "gpt-oss:120b", name: "GPT-OSS 120B", contextWindow: 128_000, maxOutput: 32_768, reasoning: true, toolCall: true, vision: false),
       ]
     ),
+    alienCandleProvider,
   ]
 }

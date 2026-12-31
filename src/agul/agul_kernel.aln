@@ -1,5 +1,6 @@
-;;; packages/desktop/alien/agul_kernel.aln -- Shared Pure-Alien JSONL kernel dispatcher
-;;; Serves persistent stdio JSONL ops for native desktop shells over AGUL Desktop modules.
+;;; src/agul/agul_kernel.aln -- Shared Pure-Alien JSONL kernel dispatcher
+;;; Serves persistent stdio JSONL ops for native desktop shells over AGUL Desktop modules
+;;; and Pure-Alien leaf plugins (including default built-in Repo Maintainer).
 
 (module agul_kernel
   (export
@@ -11,6 +12,7 @@
   (import grailguard :as gg)
   (import automation_scheduler :as sch)
   (import trajectory_review :as tr)
+  (import repo_maintainer :as rm)
   (import json :as js)
 
   ;; Read string field from JSON map object with fallback.
@@ -45,12 +47,12 @@
          ",\"ruleId\":" (js/json-quote-str (gg/guardverdict-rule-id v))
          ",\"reason\":" (js/json-quote-str (gg/guardverdict-reason v)) "}"))
 
-  ;; Handle one decoded JSONL kernel op object.
-  (def- (dispatch-op v) ((id str) (op str) (obj (map str v))) -> str
+  ;; Handle core AGUL desktop RPC, layout, usage, and protocol kernel ops.
+  (def- (dispatch-core-op v) ((id str) (op str) (obj (map str v))) -> str
     (cond
       ((equal op "ping")
        (cat "{\"id\":" (js/json-quote-str id)
-            ",\"ok\":true,\"engine\":\"agul-desktop-pure-alien\",\"version\":\"0.4.0\"}"))
+            ",\"ok\":true,\"engine\":\"agul-desktop-pure-alien\",\"version\":\"0.5.0\"}"))
       ((equal op "plan_connect")
        (let ((plan (rr/build-harness-argv-v2
                      (j-str obj "provider" "deepseek")
@@ -130,6 +132,11 @@
               ",\"ok\":true,\"acpVersion\":" (str acp-v)
               ",\"mcpVersion\":" (js/json-quote-str mcp-v)
               ",\"loopbackOk\":" (if bind-ok "true" "false") "}")))
+      (t "")))
+
+  ;; Handle GrailGuard, automation scheduler, and trajectory review kernel ops.
+  (def- (dispatch-guard-op v) ((id str) (op str) (obj (map str v))) -> str
+    (cond
       ((equal op "gg_check_command")
        (verdict-json id (gg/gg-check-command
                           (j-str obj "command" "")
@@ -198,9 +205,101 @@
               ",\"modelEvents\":" (str (tr/trajsummary-model-events sm))
               ",\"toolEvents\":" (str (tr/trajsummary-tool-events sm))
               ",\"totalMs\":" (str (tr/trajsummary-total-ms sm)) "}")))
-      (t
-       (cat "{\"id\":" (js/json-quote-str id)
-            ",\"ok\":false,\"error\":" (js/json-quote-str (cat "unknown op: " op)) "}"))))
+      (t "")))
+
+  ;; Handle built-in Repo Maintainer self-dogfooding kernel ops.
+  (def- (dispatch-maint-op v) ((id str) (op str) (obj (map str v))) -> str
+    (cond
+      ((equal op "maint_policy")
+       (let* ((fork-r (j-str obj "forkRepo" "tony-aikit/alien-harness-desktop"))
+              (up-r (j-str obj "upstreamRepo" "tuannx/alien-harness-desktop"))
+              (target (j-str obj "targetRepo" fork-r))
+              (is-w (j-bool obj "isWrite" nil))
+              (dry (j-bool obj "dryRun" t))
+              (pol (rm/make-maintainerpolicy fork-r up-r t dry 20 15 3 9000))
+              (allowed (rm/upstream-write-allowed-p pol target is-w)))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"allowed\":" (if allowed "true" "false")
+              ",\"upstreamReadOnly\":true,\"dryRun\":" (if dry "true" "false")
+              ",\"rateCapRpm\":20,\"minPitBps\":9000}")))
+      ((equal op "maint_score_issue")
+       (let ((sc (rm/score-issue
+                   (j-int obj "impact" 3)
+                   (j-int obj "confidence" 3)
+                   (j-int obj "effort" 2)
+                   (j-bool obj "security" nil))))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"scoreBps\":" (str (rm/issuescore-score-bps sc))
+              ",\"tier\":" (js/json-quote-str (str (rm/issuescore-tier sc)))
+              ",\"security\":" (if (rm/issuescore-security sc) "true" "false") "}")))
+      ((equal op "maint_check_pr")
+       (let ((res (rm/validate-pr-doctrine
+                    (j-bool obj "hasWhy" t)
+                    (j-bool obj "hasScore" t)
+                    (j-bool obj "hasFp" t)
+                    (j-bool obj "hasOptions" t)
+                    (j-bool obj "hasInstDelta" t)
+                    (j-bool obj "hasCloses" t)
+                    (j-bool obj "isDraft" nil)
+                    (j-int obj "openPrs" 0)
+                    (j-int obj "stackDepth" 1)
+                    (j-int obj "dupIssuePrs" 0))))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"valid\":" (if (car res) "true" "false")
+              ",\"code\":" (js/json-quote-str (cdr res)) "}")))
+      ((equal op "maint_verdict")
+       (let ((mv (rm/evaluate-vitals-verdict
+                   (j-int obj "prevBps" 0)
+                   (j-int obj "currBps" 0)
+                   (j-bool obj "killSwitch" nil)
+                   (j-bool obj "ssotOk" t)
+                   (j-bool obj "secOk" t)
+                   (j-int obj "unmapped" 0)
+                   (j-int obj "pitBps" 9000)
+                   (j-int obj "unviable" 0)
+                   (j-bool obj "zeroCOk" t)
+                   (j-bool obj "asciiOk" t))))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"verdict\":" (js/json-quote-str (str (rm/maintverdict-verdict mv)))
+              ",\"code\":" (js/json-quote-str (rm/maintverdict-code mv))
+              ",\"deltaBps\":" (str (rm/maintverdict-delta-bps mv))
+              ",\"ratchetOk\":" (if (rm/maintverdict-ratchet-ok mv) "true" "false") "}")))
+      ((equal op "maint_step")
+       (let* ((st-str (j-str obj "stage" "idle"))
+              (st-sym (cond
+                        ((equal st-str "ssot-audit") 'ssot-audit)
+                        ((equal st-str "vitals-probe") 'vitals-probe)
+                        ((equal st-str "plan-fix") 'plan-fix)
+                        ((equal st-str "edit-verify") 'edit-verify)
+                        ((equal st-str "pit-gate") 'pit-gate)
+                        ((equal st-str "verdict-emit") 'verdict-emit)
+                        ((equal st-str "done") 'done)
+                        (t 'idle)))
+              (nxt (rm/next-maintainer-step
+                     st-sym
+                     (j-bool obj "gateOk" t)
+                     (j-int obj "round" 0)
+                     (j-int obj "maxRounds" 5)
+                     (j-bool obj "killSwitch" nil)))
+              (tr-ok (rm/valid-reviewed-by-trailer-p (j-str obj "trailer" ""))))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"nextStage\":" (js/json-quote-str (str nxt))
+              ",\"trailerOk\":" (if tr-ok "true" "false") "}")))
+      (t "")))
+
+  ;; Dispatch one decoded JSONL kernel op across core, guard, and maintainer routers.
+  (def- (dispatch-op v) ((id str) (op str) (obj (map str v))) -> str
+    (let ((r1 (dispatch-core-op id op obj)))
+      (if (fx> (len r1) 0)
+        r1
+        (let ((r2 (dispatch-guard-op id op obj)))
+          (if (fx> (len r2) 0)
+            r2
+            (let ((r3 (dispatch-maint-op id op obj)))
+              (if (fx> (len r3) 0)
+                r3
+                (cat "{\"id\":" (js/json-quote-str id)
+                     ",\"ok\":false,\"error\":" (js/json-quote-str (cat "unknown op: " op)) "}"))))))))
 
   ;; Process one JSONL request line and return one JSONL response line.
   (def handle-kernel-line ((line str)) -> str
@@ -221,8 +320,8 @@
           (print (handle-kernel-line ln))
           (serve-kernel-stdio)))))
 
-  ;; Verify all 13 kernel JSONL ops in-process.
-  (def run-kernel-self-check () -> bool
+  ;; Verify core + guard kernel JSONL ops (1..17) in-process.
+  (def- self-check-core-and-guard () -> bool
     (let ((r1 (handle-kernel-line "{\"id\":\"1\",\"op\":\"ping\"}"))
           (r2 (handle-kernel-line "{\"id\":\"2\",\"op\":\"plan_connect\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\",\"apiBase\":\"https://api.deepseek.com\",\"apiDialect\":\"openai\",\"apiKeyEnv\":\"DEEPSEEK_API_KEY\",\"hasKey\":false,\"mode\":\"plan\",\"workspace\":\".\",\"allowBash\":true,\"sandboxMode\":\"auto\",\"sandboxNetAllow\":false,\"skillsDir\":\"/sk\",\"allowWebFetch\":true}"))
           (r3 (handle-kernel-line "{\"id\":\"3\",\"op\":\"route_prompt\",\"prompt\":\"/goal audit cache\",\"liveLlmEnabled\":true,\"workspace\":\".\",\"goalRound\":1,\"goalMaxRounds\":8}"))
@@ -261,4 +360,24 @@
            (fx>= (string-find r14 "\"valid\":true" 0) 0)
            (fx>= (string-find r15 "\"due\":true" 0) 0)
            (fx>= (string-find r16 "\"files\":1" 0) 0)
-           (fx>= (string-find r17 "\"totalMs\":130" 0) 0)))))
+           (fx>= (string-find r17 "\"totalMs\":130" 0) 0))))
+
+  ;; Verify built-in Repo Maintainer + alien-candle kernel JSONL ops (18..22).
+  (def- self-check-maintainer () -> bool
+    (let ((r18 (handle-kernel-line "{\"id\":\"18\",\"op\":\"maint_policy\",\"forkRepo\":\"tony-aikit/alien-harness-desktop\",\"upstreamRepo\":\"tuannx/alien-harness-desktop\",\"targetRepo\":\"tuannx/alien-harness-desktop\",\"isWrite\":true,\"dryRun\":false}"))
+          (r19 (handle-kernel-line "{\"id\":\"19\",\"op\":\"maint_score_issue\",\"impact\":5,\"confidence\":4,\"effort\":2,\"security\":false}"))
+          (r20 (handle-kernel-line "{\"id\":\"20\",\"op\":\"maint_check_pr\",\"isDraft\":true}"))
+          (r21 (handle-kernel-line "{\"id\":\"21\",\"op\":\"maint_verdict\",\"prevBps\":2500,\"currBps\":9800,\"pitBps\":9500,\"unviable\":0}"))
+          (r22 (handle-kernel-line "{\"id\":\"22\",\"op\":\"maint_step\",\"stage\":\"idle\",\"gateOk\":true,\"round\":0,\"maxRounds\":5,\"trailer\":\"Reviewed-By: muse-ember-1.1 (0C/0H/0M)\"}"))
+          (r23 (handle-kernel-line "{\"id\":\"23\",\"op\":\"plan_connect\",\"provider\":\"alien-candle\",\"model\":\"muse-ember-1.1\",\"apiBase\":\"http://127.0.0.1:18461/v1\",\"apiDialect\":\"openai\",\"apiKeyEnv\":\"ALIEN_CANDLE_API_KEY\",\"hasKey\":false,\"mode\":\"plan\",\"workspace\":\".\"}")))
+      (and (fx>= (string-find r18 "\"allowed\":false" 0) 0)
+           (fx>= (string-find r19 "\"scoreBps\":1000" 0) 0)
+           (fx>= (string-find r20 "\"bp-m11-draft-pr-forbidden\"" 0) 0)
+           (fx>= (string-find r21 "\"verdict\":\"pass\"" 0) 0)
+           (fx>= (string-find r22 "\"nextStage\":\"ssot-audit\"" 0) 0)
+           (fx>= (string-find r22 "\"trailerOk\":true" 0) 0)
+           (fx>= (string-find r23 "\"liveLlmEnabled\":true" 0) 0))))
+
+  ;; Verify all 22 kernel JSONL ops in-process.
+  (def run-kernel-self-check () -> bool
+    (and (self-check-core-and-guard) (self-check-maintainer))))

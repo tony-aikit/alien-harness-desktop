@@ -231,9 +231,10 @@ public final class AgulDesktopKernel: @unchecked Sendable {
       return AgulConnectPlan(liveLlmEnabled: live, writable: writable, args: args)
     }
     // Fail-closed minimal fallback only if kernel binary is absent.
-    let live = hasKey || provider == "ollama"
+    let live = hasKey || provider == "ollama" || provider == "alien-candle"
+    let wireProvider = (provider == "alien-candle") ? "openai" : provider
     let writable = (mode == "act" || mode == "architect")
-    var args = ["--mode", "rpc", "--no-session", "--provider", provider, "--model", model, "--api-dialect", apiDialect, "--workspace", workspace]
+    var args = ["--mode", "rpc", "--no-session", "--provider", wireProvider, "--model", model, "--api-dialect", apiDialect, "--workspace", workspace]
     if live {
       if !apiBase.isEmpty { args.append(contentsOf: ["--api-base", apiBase]) }
       if !apiKeyEnv.isEmpty { args.append(contentsOf: ["--api-key-env", apiKeyEnv]) }
@@ -494,9 +495,73 @@ public final class AgulDesktopKernel: @unchecked Sendable {
         args: args
       )
     }
-    let rt = routePrompt(prompt: prompt, liveLlmEnabled: hasKey || provider == "ollama", workspace: workspace, goalRound: 1, goalMaxRounds: 8)
+    let rt = routePrompt(prompt: prompt, liveLlmEnabled: hasKey || provider == "ollama" || provider == "alien-candle", workspace: workspace, goalRound: 1, goalMaxRounds: 8)
     let useLive = (rt.action == "send-live-goal" || rt.action == "send-live-prompt")
     let pl = planConnect(provider: provider, model: model, apiBase: apiBase, apiDialect: apiDialect, apiKeyEnv: apiKeyEnv, hasKey: useLive && hasKey, mode: "plan", workspace: workspace)
     return AgulProtocolPromptPlan(action: rt.action, message: rt.message, objective: rt.objective, liveLlmEnabled: pl.liveLlmEnabled, args: pl.args)
+  }
+
+  public func maintPolicy(forkRepo: String, upstreamRepo: String, targetRepo: String, isWrite: Bool, dryRun: Bool = true) -> (allowed: Bool, upstreamReadOnly: Bool, dryRun: Bool, rateCapRpm: Int) {
+    if let resp = call([
+      "op": "maint_policy",
+      "forkRepo": forkRepo,
+      "upstreamRepo": upstreamRepo,
+      "targetRepo": targetRepo,
+      "isWrite": isWrite,
+      "dryRun": dryRun,
+    ]),
+       let allowed = resp["allowed"] as? Bool,
+       let ro = resp["upstreamReadOnly"] as? Bool,
+       let dr = resp["dryRun"] as? Bool,
+       let rpm = resp["rateCapRpm"] as? Int {
+      return (allowed, ro, dr, rpm)
+    }
+    let allowed = !isWrite || (!dryRun && targetRepo == forkRepo && targetRepo != upstreamRepo)
+    return (allowed, true, dryRun, 20)
+  }
+
+  public func maintScoreIssue(impact: Int, confidence: Int, effort: Int, security: Bool = false) -> (scoreBps: Int, tier: String) {
+    if let resp = call([
+      "op": "maint_score_issue",
+      "impact": impact,
+      "confidence": confidence,
+      "effort": effort,
+      "security": security,
+    ]),
+       let bps = resp["scoreBps"] as? Int,
+       let tier = resp["tier"] as? String {
+      return (bps, tier)
+    }
+    let im = min(max(impact, 1), 5)
+    let co = min(max(confidence, 1), 5)
+    let ef = min(max(effort, 1), 5)
+    let bps = (im * co * 100) / ef
+    let tier = security ? "s0" : (bps >= 1000 ? "s1" : (bps >= 400 ? "s2" : "s3"))
+    return (bps, tier)
+  }
+
+  public func maintVerdict(prevBps: Int, currBps: Int, pitBps: Int, unviable: Int = 0, ssotOk: Bool = true, secOk: Bool = true) -> (verdict: String, code: String, deltaBps: Int, ratchetOk: Bool) {
+    if let resp = call([
+      "op": "maint_verdict",
+      "prevBps": prevBps,
+      "currBps": currBps,
+      "pitBps": pitBps,
+      "unviable": unviable,
+      "ssotOk": ssotOk,
+      "secOk": secOk,
+    ]),
+       let v = resp["verdict"] as? String,
+       let code = resp["code"] as? String,
+       let delta = resp["deltaBps"] as? Int,
+       let ok = resp["ratchetOk"] as? Bool {
+      return (v, code, delta, ok)
+    }
+    let delta = currBps - prevBps
+    if !ssotOk { return ("block", "ssot-violation", delta, delta >= 0) }
+    if !secOk { return ("block", "security-hygiene-failed", delta, delta >= 0) }
+    if unviable > 0 { return ("block", "unviable-mutants", delta, delta >= 0) }
+    if delta < 0 { return ("block", "vitals-regression", delta, false) }
+    if pitBps < 9000 { return ("warn", "pit-below-9000", delta, true) }
+    return ("pass", "ok", delta, true)
   }
 }

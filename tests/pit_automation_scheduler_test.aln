@@ -62,7 +62,9 @@
          (assert-true (sch/schedulespec-enabled (car (cdr (cdr r2)))) "tog-b-on")
          (assert-true (not (car r3)) "tog-missing")
          (assert-true (equal (sch/schedulespec-id (car (cdr r3))) "a") "tog-missing-preserve")
-         (assert-true (not (car r4)) "tog-nil"))))
+         (assert-true (not (car r4)) "tog-nil")
+         (assert-true (car (sch/validate-schedule (sch/default-maintainer-schedule))) "default-maint-sched-valid")
+         (assert-true (sch/schedulespec-enabled (sch/default-maintainer-schedule)) "default-maint-sched-on"))))
 
 ;; Entrypoint executing all automation_scheduler assertions.
 (def xa-cli-main () -> i64 !io

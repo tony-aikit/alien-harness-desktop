@@ -1,0 +1,46 @@
+name: CI Verification and Vitals Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-and-vitals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run cross-platform clean-room and hygiene verifier
+        run: python3 scripts/verify_parity.py --hygiene-only
+
+      - name: Run deterministic Vitals and Redteam verdict evaluator
+        run: |
+          node scripts/eval_vitals.mjs \
+            --repo . \
+            --rubrics vitals/rubrics.json \
+            --baseline vitals/baseline_v01.json \
+            --out-vitals build/ci_vitals.json \
+            --out-verdict build/verdict.json
+
+      - name: Measure AI Kit Studio Doctrine KPIs
+        run: node scripts/measure_doctrine_kpis.mjs --repo .
+
+      - name: Upload deterministic verdict artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verdict-json
+          path: |
+            build/verdict.json
+            build/ci_vitals.json

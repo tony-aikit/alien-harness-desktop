@@ -67,6 +67,18 @@ All leaf plugins pass `alien-fmt --check`, `alien --check-only --strict-types --
 | `alien-harness-desktop --bench` (10,000 iters) | -- | 2.03 ms (0.20 us/iter) | -- |
 | `AlienHarnessADE --smoke-rpc` (live RPC + Touch store) | -- | 94.2 ms (81 ms internal) | 8.48 MiB |
 
+## Built-in Default Repo Maintainer & Custom Muse Ember 1.1 / Alien-Candle Profile
+
+- **Built-in Default Repo Maintainer (`src/plugins/repo_maintainer.aln`, `--strict-types --caps none`)**:
+  - Enabled by default in `plugin_registry.aln`, `automation_scheduler.aln` (`repo-maintainer-self-audit`), `agul_kernel.aln` (22/22 ops), `ade_cli.aln` (`--maintain-self`, `--vitals-report`), and MCP (`ade_maintainer_status`, `ade_maintainer_audit`, `ade_maintainer_verdict` -> `20 tools · 3 resources`).
+  - Fail-closed governance: upstream repository strictly read-only, dry-run by default, scoped fork-only branches (`auto/*`, `fix/*`, `feat/*`, `maint/*`), kill switch (`OSM_KILL=true`), rate cap (`<= 20 req/min`, hard ceiling `30`), Zero Draft PR policy (`BP-M11`), Redteam #8 untrusted-issue guard via `grailguard`, Alien `Reviewed-By: <model> (0C/0H/0M)` trailer validator, and bounded `gen N -> gen N+1` rollback state machine.
+- **Custom `muse-ember-1.1` Local Inference via `alien-candle` (`config/muse_ember_alien_candle.json`, `scripts/alien_candle_bridge.py`)**:
+  - Registers `alien-candle` (`http://127.0.0.1:18461/v1`) and `meta` (`https://api.meta.ai/v1`) in `model_registry.aln`, `rpc_runtime.aln`, `protocol_router.aln`, and `config/models_registry.json`.
+  - Runs local `--live-llm` over loopback without requiring a cloud API key (mapping wire protocol cleanly to OpenAI SSE for `alien-harness --mode rpc`).
+  - **SSOT Transparency**: `meta/muse-ember-1.1` is closed-weights API-only on `models.dev` / Hugging Face; local `alien-candle` runs serve the custom `muse-ember-1.1` profile backed by user-configured local safetensors/GGUF weights and record exact backing weights in `vitals/dogfood_receipt.json`.
+- **Doctrines, Vitals Ratchet & Alien Upstream Flow**:
+  - Follows AI Kit Studio Doctrine (`D-00..D-07`, `BP-M1..BP-M14`), Redteam Verification Doctrine (`vitals/verdict.json`, no LLM judge, explicit `measured | skipped | unsupported` status), and Alien Upstream Sibling Repo Standards (`ALIEN_REV`, `.alien-repo.sexp`, Zero-C, strict 7-bit ASCII, `<= 150` lines/fn). See [docs/DOCTRINE.md](docs/DOCTRINE.md).
+
 ## Native macOS ADE Features
 
 - **Dual ACP v1 & MCP `2025-03-26` Gateway (loopback-only)**:

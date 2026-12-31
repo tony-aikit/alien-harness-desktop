@@ -1,0 +1,67 @@
+name: Repo Maintainer Self-Dogfood Loop
+
+# Governance: strictly manual workflow_dispatch only (zero cron / schedule).
+# Upstream remains strictly read-only; dry-run is the default mode.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode (dry-run recommended)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - audit-only
+      profile:
+        description: "Model config profile path"
+        required: false
+        default: "config/muse_ember_alien_candle.json"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  self-maintain-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check kill switch
+        run: |
+          if [ "${OSM_KILL:-false}" = "true" ] || [ "${OSM_KILL:-false}" = "1" ]; then
+            echo "[HALT] Kill switch OSM_KILL is active."
+            exit 1
+          fi
+        env:
+          OSM_KILL: ${{ vars.OSM_KILL }}
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate custom model profile and doctrine KPIs
+        run: |
+          node -e "const c = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if (!c.provider || !c.model) process.exit(1); console.log('[PASS] profile:', c.provider + '/' + c.model);" "${{ inputs.profile }}"
+          node scripts/measure_doctrine_kpis.mjs --repo .
+
+      - name: Emit deterministic Vitals and Redteam verdict.json
+        run: |
+          node scripts/eval_vitals.mjs \
+            --repo . \
+            --rubrics vitals/rubrics.json \
+            --baseline vitals/baseline_v01.json \
+            --out-vitals build/maintainer_vitals.json \
+            --out-verdict build/maintainer_verdict.json
+
+      - name: Upload maintainer audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maintainer-audit
+          path: |
+            build/maintainer_verdict.json
+            build/maintainer_vitals.json

@@ -7,7 +7,8 @@
     ScheduleSpec make-schedulespec schedulespec-id schedulespec-title
     schedulespec-cron schedulespec-prompt schedulespec-enabled
     schedulespec-last-run schedulespec-interval-sec
-    valid-cron-5field-p schedule-due-p validate-schedule toggle-schedule)
+    valid-cron-5field-p schedule-due-p validate-schedule toggle-schedule
+    default-maintainer-schedule)
 
   (import grailguard :as gg)
 
@@ -99,4 +100,15 @@
   ;; Public schedule toggle wrapper.
   (def toggle-schedule ((xs (list ScheduleSpec)) (id str) (enable bool))
       -> (pair bool (list ScheduleSpec))
-    (toggle-loop xs id enable)))
+    (toggle-loop xs id enable))
+
+  ;; Built-in default dry-run Repo Maintainer self-dogfooding audit schedule.
+  (def default-maintainer-schedule () -> ScheduleSpec
+    (make-schedulespec
+      "repo-maintainer-self-audit"
+      "Repo Maintainer self-dogfood dry-run audit"
+      "0 9 * * 1"
+      "Run /verify and dry-run Repo Maintainer vitals audit on this fork."
+      t
+      0
+      86400)))

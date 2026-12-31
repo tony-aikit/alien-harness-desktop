@@ -8,7 +8,8 @@
     ModelSpec make-modelspec modelspec-provider-id modelspec-id modelspec-name
     modelspec-context-k modelspec-max-out-k modelspec-in-cents modelspec-out-cents
     modelspec-reasoning modelspec-tool-call modelspec-vision
-    default-provider-id default-model-id default-providers default-models
+    default-provider-id default-model-id default-local-provider-id default-local-model-id
+    default-providers default-models
     find-provider models-for-provider valid-api-base?
     resolve-provider-endpoint validate-provider-config)
 
@@ -39,7 +40,13 @@
   ;; Default configured model id (DeepSeek Flash).
   (def default-model-id () -> str "deepseek-flash")
 
-  ;; Curated models.dev-aligned provider registry (10 providers).
+  ;; Default local inference provider id (Alien-Candle loopback server).
+  (def default-local-provider-id () -> str "alien-candle")
+
+  ;; Default custom local model profile id (Muse Ember 1.1 via Alien-Candle).
+  (def default-local-model-id () -> str "muse-ember-1.1")
+
+  ;; Curated models.dev-aligned provider registry (12 providers incl. alien-candle & meta).
   (def default-providers () -> (list ProviderSpec)
     (list
       (make-providerspec "deepseek" "DeepSeek" "openai" "https://api.deepseek.com" "DEEPSEEK_API_KEY")
@@ -51,7 +58,9 @@
       (make-providerspec "mistral" "Mistral" "openai" "https://api.mistral.ai/v1" "MISTRAL_API_KEY")
       (make-providerspec "together" "Together AI" "openai" "https://api.together.xyz/v1" "TOGETHER_API_KEY")
       (make-providerspec "xai" "xAI" "openai" "https://api.x.ai/v1" "XAI_API_KEY")
-      (make-providerspec "ollama" "Ollama" "openai" "http://127.0.0.1:11434/v1" "OLLAMA_API_KEY")))
+      (make-providerspec "ollama" "Ollama" "openai" "http://127.0.0.1:11434/v1" "OLLAMA_API_KEY")
+      (make-providerspec "alien-candle" "Alien Candle" "openai" "http://127.0.0.1:18461/v1" "ALIEN_CANDLE_API_KEY")
+      (make-providerspec "meta" "Meta" "openai" "https://api.meta.ai/v1" "META_API_KEY")))
 
   ;; Curated active models synced from models.dev (prices in cents per 1M tokens).
   (def default-models () -> (list ModelSpec)
@@ -65,7 +74,9 @@
       (make-modelspec "google" "gemini-3.8-flash" "Gemini 3.8 Flash" 1024 64 30 250 t t t)
       (make-modelspec "google" "gemini-3.5-flash-lite" "Gemini 3.5 Flash Lite" 1024 64 10 40 nil t t)
       (make-modelspec "xai" "grok-4.3" "Grok 4.3" 256 32 300 1500 t t t)
-      (make-modelspec "mistral" "mistral-small-latest" "Mistral Small Latest" 128 32 10 30 nil t nil)))
+      (make-modelspec "mistral" "mistral-small-latest" "Mistral Small Latest" 128 32 10 30 nil t nil)
+      (make-modelspec "alien-candle" "muse-ember-1.1" "Muse Ember 1.1 (Alien-Candle)" 1024 512 0 0 t t nil)
+      (make-modelspec "meta" "muse-ember-1.1" "Muse Ember 1.1" 1024 512 0 0 t t t)))
 
   ;; Empty sentinel provider returned when lookup misses.
   (def- empty-provider () -> ProviderSpec

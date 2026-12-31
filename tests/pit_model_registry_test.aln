@@ -9,7 +9,7 @@
 ;; Check exact boolean capability signature of a model list.
 (def- check-model-caps ((ms (list mr/ModelSpec)) (r-cnt i64) (t-cnt i64) (v-cnt i64)) -> bool
   (if (null ms)
-    (and (fx= r-cnt 7) (fx= t-cnt 10) (fx= v-cnt 8))
+    (and (fx= r-cnt 9) (fx= t-cnt 12) (fx= v-cnt 9))
     (let ((m (car ms)))
       (check-model-caps
         (cdr ms)
@@ -28,9 +28,14 @@
          (m-pro (car (cdr ds-ms))))
     (and (assert-true (equal (mr/default-provider-id) "deepseek") "default-provider-deepseek")
          (assert-true (equal (mr/default-model-id) "deepseek-flash") "default-model-flash")
-         (assert-true (fx= (len ps) 10) "providers-10")
-         (assert-true (fx= (len ms) 10) "models-10")
+         (assert-true (equal (mr/default-local-provider-id) "alien-candle") "default-local-candle")
+         (assert-true (equal (mr/default-local-model-id) "muse-ember-1.1") "default-local-muse")
+         (assert-true (fx= (len ps) 12) "providers-12")
+         (assert-true (fx= (len ms) 12) "models-12")
          (assert-true (check-model-caps ms 0 0 0) "model-caps-exact")
+         (assert-true (car (mr/find-provider ps "alien-candle")) "find-alien-candle")
+         (assert-true (car (mr/find-provider ps "meta")) "find-meta")
+         (assert-true (mr/validate-provider-config ps "alien-candle" "muse-ember-1.1" "") "cfg-candle-muse")
          (assert-true (car ds) "find-deepseek")
          (assert-true (equal (mr/providerspec-env-key (cdr ds)) "DEEPSEEK_API_KEY") "ds-env-key")
          (assert-true (not (car miss)) "find-miss")

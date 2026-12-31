@@ -1,8 +1,8 @@
-ALIEN_DIR ?= /Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien
-HARNESS_BIN ?= /Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien-harness/build/alien-harness
-AGUL_DESKTOP_DIST ?= /Users/tonynguyen/.gemini/antigravity/scratch/Adaptive-Generative-UI-Library-AGUL/packages/desktop/dist/index.js
-AGUL_DESKTOP_ALIEN_DIR ?= /Users/tonynguyen/.gemini/antigravity/scratch/Adaptive-Generative-UI-Library-AGUL/packages/desktop/alien
-DSH_INVENTORY ?= /Users/tonynguyen/.gemini/antigravity/brain/1a51ee96-08db-46cb-8b26-e3f5e0eb83f7/scratch/dsh_392_inventory.json
+ALIEN_DIR ?= $(HOME)/.alien
+HARNESS_BIN ?= $(shell command -v alien-harness 2>/dev/null || echo alien-harness)
+AGUL_DESKTOP_DIST ?=
+AGUL_DESKTOP_ALIEN_DIR ?=
+DSH_INVENTORY ?=
 
 ALIEN := $(ALIEN_DIR)/build/alien
 ALIEN_RUN := $(ALIEN_DIR)/build/alien-run
@@ -15,16 +15,17 @@ PIT_MIN_SCORE ?= 9000
 AGUL_MODS := desktop_ir rpc_runtime protocol_router surface_planner
 AGUL_SRCS := $(patsubst %,src/agul/%.aln,$(AGUL_MODS)) src/agul/agul_kernel.aln
 AGUL_TESTS := $(patsubst %,tests/agul/%_test.aln,$(AGUL_MODS))
-PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync protocol_gateway grailguard automation_scheduler trajectory_review
+PLUGINS := desktop_ir action_cards chunked_list command_palette goal_driver plugin_registry model_registry session_sync protocol_gateway grailguard automation_scheduler trajectory_review repo_maintainer
 PLUGIN_SRCS := $(patsubst %,src/plugins/%.aln,$(PLUGINS))
 TEST_SRCS := $(patsubst %,tests/pit_%_test.aln,$(PLUGINS))
 HANDWRITTEN_ALN := $(PLUGIN_SRCS) $(TEST_SRCS) $(AGUL_SRCS) $(AGUL_TESTS) src/ade/ade_cli.aln src/ade/ade_touch_ui.aln
 
-.PHONY: all sync-agul agul-emit sync-models fmt-check check test pit touch-emit swift-build macos-app e2e bench verify clean
+.PHONY: all sync-agul agul-emit sync-models fmt-check check test pit touch-emit swift-build macos-app e2e bench maintain-self vitals doctrine-kpis verify clean
 
 all: agul-emit sync-models check test touch-emit e2e swift-build macos-app
 
 sync-agul:
+	@if [ -z "$(AGUL_DESKTOP_ALIEN_DIR)" ]; then echo "Set AGUL_DESKTOP_ALIEN_DIR to sync AGUL sources" >&2; exit 1; fi
 	mkdir -p src/agul tests/agul
 	cp $(AGUL_DESKTOP_ALIEN_DIR)/desktop_ir.aln $(AGUL_DESKTOP_ALIEN_DIR)/rpc_runtime.aln $(AGUL_DESKTOP_ALIEN_DIR)/protocol_router.aln $(AGUL_DESKTOP_ALIEN_DIR)/surface_planner.aln $(AGUL_DESKTOP_ALIEN_DIR)/agul_kernel.aln src/agul/
 	cp $(AGUL_DESKTOP_ALIEN_DIR)/desktop_ir.aln src/plugins/desktop_ir.aln
@@ -74,25 +75,7 @@ test:
 	done
 
 pit:
-	@set -eu; \
-	if [ ! -x "$(ALIEN_PIT)" ]; then \
-		echo "pit: missing alien-pit at $(ALIEN_PIT)" >&2; exit 1; \
-	fi; \
-	mkdir -p build/pit; \
-	for m in $(AGUL_MODS); do \
-		echo "[pit agul] $$m"; \
-		"$(ALIEN_PIT)" run --target "src/agul/$${m}.aln" --jobs "$(PIT_JOBS)" --stage-dir . \
-			--min-score "$(PIT_MIN_SCORE)" \
-			--build-cmd "mkdir -p build/pit && $(ALIEN) --no-cache --strict-types --lib-dir src/agul --lib-dir $(ALIEN_LIB) --file tests/agul/$${m}_test.aln --link-exe build/pit/agul-$${m}-test" \
-			--test-cmd "./build/pit/agul-$${m}-test" || exit 1; \
-	done; \
-	for p in $(PLUGINS); do \
-		echo "[pit] $$p"; \
-		"$(ALIEN_PIT)" run --target "src/plugins/$${p}.aln" --jobs "$(PIT_JOBS)" --stage-dir . \
-			--min-score "$(PIT_MIN_SCORE)" \
-			--build-cmd "mkdir -p build/pit && $(ALIEN) --no-cache --strict-types --lib-dir src/plugins --lib-dir src/agul --lib-dir $(ALIEN_LIB) --file tests/pit_$${p}_test.aln --link-exe build/pit/$${p}-test" \
-			--test-cmd "./build/pit/$${p}-test" || exit 1; \
-	done
+	python3 scripts/run_pit.py --min-score $(PIT_MIN_SCORE) --jobs $(PIT_JOBS)
 
 touch-emit:
 	@mkdir -p build/touch-swift-headless macos/AlienHarnessADE/Sources/AlienHarnessADECore
@@ -123,8 +106,8 @@ macos-app: build/alien-harness-desktop swift-build
 		'  <key>CFBundleExecutable</key><string>AlienHarnessADE</string>' \
 		'  <key>CFBundleIdentifier</key><string>io.tuannx.alien-harness-desktop</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>0.3.0</string>' \
-		'  <key>CFBundleVersion</key><string>2</string>' \
+		'  <key>CFBundleShortVersionString</key><string>0.4.0</string>' \
+		'  <key>CFBundleVersion</key><string>3</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
 		'</dict></plist>' > build/AlienHarnessADE.app/Contents/Info.plist
@@ -137,14 +120,24 @@ build/alien-harness-desktop: src/ade/ade_cli.aln src/ade/ade_surface_ir.aln $(AG
 e2e: build/alien-harness-desktop
 	build/alien-harness-desktop --check-spec
 	build/alien-harness-desktop --kernel-smoke
+	build/alien-harness-desktop --maintain-self --mode dry-run --config config/muse_ember_alien_candle.json
 	build/alien-harness-desktop --rpc-smoke --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 	build/alien-harness-desktop --acp-smoke --harness "$(HARNESS_BIN)" --workspace "$(CURDIR)"
 
 bench: build/alien-harness-desktop
 	build/alien-harness-desktop --bench
 
+maintain-self: build/alien-harness-desktop
+	build/alien-harness-desktop --maintain-self --mode dry-run --config config/muse_ember_alien_candle.json
+
+vitals:
+	node scripts/eval_vitals.mjs --repo "$(CURDIR)" --rubrics vitals/rubrics.json --baseline vitals/baseline_v01.json --out-vitals vitals/current_vitals.json --out-verdict vitals/verdict.json
+
+doctrine-kpis:
+	node scripts/measure_doctrine_kpis.mjs --repo "$(CURDIR)"
+
 verify:
-	ALIEN_DIR="$(ALIEN_DIR)" HARNESS_BIN="$(HARNESS_BIN)" AGUL_DESKTOP_DIST="$(AGUL_DESKTOP_DIST)" python3 scripts/verify_parity.py
+	ALIEN_DIR="$(ALIEN_DIR)" HARNESS_BIN="$(HARNESS_BIN)" python3 scripts/verify_parity.py
 
 clean:
 	rm -rf build macos/AlienHarnessADE/.build
