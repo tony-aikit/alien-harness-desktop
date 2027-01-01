@@ -85,6 +85,7 @@ public final class DualProtocolRouter: @unchecked Sendable {
   private let scheduleBridge: ADEScheduleBridge?
   private let reviewBridge: ADEReviewBridge?
   public let agulKernel: AgulDesktopKernel
+  private let devTools: ADEDevTools
 
   public init(
     harnessPath: String,
@@ -105,7 +106,9 @@ public final class DualProtocolRouter: @unchecked Sendable {
     self.catalogProviders = catalogProviders
     self.defaultProvider = defaultProvider
     self.defaultModel = defaultModel
-    self.agulKernel = agulKernel ?? AgulDesktopKernel(workspacePath: workspacePath)
+    let kernel = agulKernel ?? AgulDesktopKernel(workspacePath: workspacePath)
+    self.agulKernel = kernel
+    self.devTools = ADEDevTools(kernel: kernel)
     self.liveBridge = liveBridge
     self.governanceBridge = governanceBridge
     self.scheduleBridge = scheduleBridge
@@ -208,6 +211,8 @@ public final class DualProtocolRouter: @unchecked Sendable {
         "models": [
           "currentModelId": modelId,
           "availableModels": [
+            ["modelId": "alien-candle/muse-ember-1.1", "name": "Muse Ember 1.1 (Alien-Candle Local)"],
+            ["modelId": "meta/muse-ember-1.1", "name": "Muse Ember 1.1"],
             ["modelId": "deepseek/deepseek-flash", "name": "DeepSeek V4.1 Flash"],
             ["modelId": "deepseek/deepseek-v4-pro", "name": "DeepSeek V4 Pro"],
             ["modelId": "anthropic/claude-sonnet-5", "name": "Claude Sonnet 5"],
@@ -631,7 +636,51 @@ public final class DualProtocolRouter: @unchecked Sendable {
         return (rb.getTrajectory(limit), false)
       }
       return (jsonString(["ok": true, "turns": 0, "events": [] as [Any]]), false)
+    case "ade_maintainer_status":
+      let forkRepo = (args["forkRepo"] as? String) ?? "tony-aikit/alien-harness-desktop"
+      let upRepo = (args["upstreamRepo"] as? String) ?? "tuannx/alien-harness-desktop"
+      let pol = agulKernel.maintPolicy(forkRepo: forkRepo, upstreamRepo: upRepo, targetRepo: upRepo, isWrite: true, dryRun: true)
+      return (jsonString([
+        "ok": true,
+        "enabledByDefault": true,
+        "forkRepo": forkRepo,
+        "upstreamRepo": upRepo,
+        "upstreamReadOnly": pol.upstreamReadOnly,
+        "upstreamWriteBlocked": !pol.allowed,
+        "dryRunDefault": pol.dryRun,
+        "rateCapRpm": pol.rateCapRpm,
+        "localProfile": "alien-candle/muse-ember-1.1",
+      ]), false)
+    case "ade_maintainer_audit":
+      let impact = (args["impact"] as? Int) ?? 5
+      let confidence = (args["confidence"] as? Int) ?? 4
+      let effort = (args["effort"] as? Int) ?? 2
+      let security = (args["security"] as? Bool) ?? false
+      let sc = agulKernel.maintScoreIssue(impact: impact, confidence: confidence, effort: effort, security: security)
+      return (jsonString([
+        "ok": true,
+        "scoreBps": sc.scoreBps,
+        "tier": sc.tier,
+        "security": security,
+        "workspace": workspacePath,
+      ]), false)
+    case "ade_maintainer_verdict":
+      let prevBps = (args["prevBps"] as? Int) ?? 0
+      let currBps = (args["currBps"] as? Int) ?? 0
+      let pitBps = (args["pitBps"] as? Int) ?? 9000
+      let unviable = (args["unviable"] as? Int) ?? 0
+      let ssotOk = (args["ssotOk"] as? Bool) ?? true
+      let secOk = (args["secOk"] as? Bool) ?? true
+      let mv = agulKernel.maintVerdict(prevBps: prevBps, currBps: currBps, pitBps: pitBps, unviable: unviable, ssotOk: ssotOk, secOk: secOk)
+      return (jsonString([
+        "ok": mv.verdict != "block",
+        "verdict": mv.verdict,
+        "code": mv.code,
+        "deltaBps": mv.deltaBps,
+        "ratchetOk": mv.ratchetOk,
+      ]), mv.verdict == "block")
     default:
+      if ADEDevTools.readOnlyTools.contains(name), let r = devTools.call(name: name, args: args, workspace: workspacePath) { return (r.text, r.isError) }
       return ("Unknown tool: \(name)", true)
     }
   }
@@ -952,7 +1001,46 @@ public final class DualProtocolRouter: @unchecked Sendable {
         "properties": ["limit": ["type": "integer"]],
       ],
     ],
-    ]
+    [
+      "name": "ade_maintainer_status",
+      "description": "Inspect built-in default Repo Maintainer fail-closed policy (upstream read-only, dry-run default, rate cap, local alien-candle/muse-ember-1.1 profile).",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "forkRepo": ["type": "string"],
+          "upstreamRepo": ["type": "string"],
+        ],
+      ],
+    ],
+    [
+      "name": "ade_maintainer_audit",
+      "description": "Score a repository maintenance work item via Pure-Alien D-02 formula (Impact * Confidence * 100 / Effort) and severity tier.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "impact": ["type": "integer"],
+          "confidence": ["type": "integer"],
+          "effort": ["type": "integer"],
+          "security": ["type": "boolean"],
+        ],
+      ],
+    ],
+    [
+      "name": "ade_maintainer_verdict",
+      "description": "Evaluate deterministic Redteam & Monotonic Vitals Ratchet verdict (pass | warn | block) via Pure-Alien repo_maintainer.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "prevBps": ["type": "integer"],
+          "currBps": ["type": "integer"],
+          "pitBps": ["type": "integer"],
+          "unviable": ["type": "integer"],
+          "ssotOk": ["type": "boolean"],
+          "secOk": ["type": "boolean"],
+        ],
+      ],
+    ],
+    ] + ADEDevTools.readOnlySchema
   }
 
   // MARK: - Stdio Entrypoints
@@ -1152,6 +1240,24 @@ public final class ProtocolServerManager {
     recvNext()
   }
 
+  /// A web page can reach loopback too, directly or through a DNS name that points here. Browsers send
+  /// Origin and Host truthfully, so refuse anything that is not local. Other clients send no Origin.
+  nonisolated static func isLocalRequest(_ headerLines: [String]) -> Bool {
+    for line in headerLines.dropFirst() {
+      let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+      guard parts.count == 2 else { continue }
+      let url: String
+      switch parts[0].lowercased() {
+      case "origin": url = parts[1]
+      case "host": url = "http://" + parts[1]
+      default: continue
+      }
+      guard let host = URLComponents(string: url)?.host?.lowercased(),
+            ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host) else { return false }
+    }
+    return true
+  }
+
   nonisolated private static func serveMcpHttpConnection(
     _ conn: NWConnection,
     router: DualProtocolRouter,
@@ -1195,6 +1301,12 @@ public final class ProtocolServerManager {
           let headerStr = String(decoding: box.buf[..<range.lowerBound], as: UTF8.self)
           let headerLines = headerStr.components(separatedBy: "\r\n")
           let firstLine = headerLines.first ?? ""
+          guard isLocalRequest(headerLines) else {
+            onEvent("refused: not a local request")
+            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            return
+          }
           var contentLen = 0
           for line in headerLines {
             if line.lowercased().hasPrefix("content-length:") {

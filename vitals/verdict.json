@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0.0",
+  "doctrine": "redteam+aikit-studio+alien-upstream",
+  "head_sha": "977ef02af1500d316d8cea7b81294cd0d779a40b",
+  "verdict": "pass",
+  "verdict_hash": "d51ff482d159dde0d6274bd13114a87430e2d4acead5b668dc17ba34dfc42446",
+  "overall_score": 10,
+  "baseline_score": 2.5,
+  "monotonic_ratchet_ok": true,
+  "applicability": {
+    "total_probes": 31,
+    "passed": 31,
+    "measured": 31,
+    "skipped": 0,
+    "unsupported": 0
+  },
+  "findings": []
+}

@@ -1,0 +1,588 @@
+{
+  "schema_version": "1.0.0",
+  "evaluated_at": "2027-01-01T03:45:25.414Z",
+  "head_sha": "977ef02af1500d316d8cea7b81294cd0d779a40b",
+  "rubric_a": {
+    "name": "Rubric A (7-Axis Pure-Alien, Doctrine & Self-Dogfooding Vitals)",
+    "scale_max": 10,
+    "weight_sum": 1,
+    "overall": 10,
+    "axes": [
+      {
+        "id": "pure_alien_and_mutation",
+        "label": "Pure-Alien Purity & Mutation Quality",
+        "weight": 0.2,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 2,
+        "sub_vitals": [
+          {
+            "probe": "ascii_and_loc_budget",
+            "label": "All .aln files strict 7-bit ASCII, <=3000 LOC/file, <=150 LOC/fn, <=50 files/dir",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "aln_count": 46,
+              "non_ascii": [],
+              "over_3000_loc": [],
+              "over_150_fn": [],
+              "over_50_dir": []
+            }
+          },
+          {
+            "probe": "zero_c_rule",
+            "label": "Zero C/C++ source or header files (Alien Zero-C Rule)",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "c_cpp_files": []
+            }
+          },
+          {
+            "probe": "strict_caps_none_all",
+            "label": "All leaf plugins, AGUL pure modules, and surface IR pass --strict-types --caps none",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "status": "measured",
+              "passed": true,
+              "modules": 22
+            }
+          },
+          {
+            "probe": "dual_runtime_tests_pass",
+            "label": "All companion tests pass under both -O2 and --gc-size 65536",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "status": "measured",
+              "passed": true,
+              "suites": 20
+            }
+          },
+          {
+            "probe": "pit_mutation_ge_9000",
+            "label": "alien-pit mutation receipts >= 9000 bps with 0 unviable mutants",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "plugins_total": 15,
+              "measured": 15,
+              "missing": [],
+              "failed": [],
+              "scores": [
+                {
+                  "plugin": "action_cards",
+                  "score_bps": 9047,
+                  "unviable": 0,
+                  "total": 21,
+                  "killed": 19
+                },
+                {
+                  "plugin": "automation_scheduler",
+                  "score_bps": 10000,
+                  "unviable": 0,
+                  "total": 40,
+                  "killed": 37
+                },
+                {
+                  "plugin": "chunked_list",
+                  "score_bps": 9189,
+                  "unviable": 0,
+                  "total": 37,
+                  "killed": 34
+                },
+                {
+                  "plugin": "command_palette",
+                  "score_bps": 9032,
+                  "unviable": 0,
+                  "total": 62,
+                  "killed": 56
+                },
+                {
+                  "plugin": "desktop_ir",
+                  "score_bps": 9259,
+                  "unviable": 0,
+                  "total": 54,
+                  "killed": 50
+                },
+                {
+                  "plugin": "dev_gate",
+                  "score_bps": 9687,
+                  "unviable": 0,
+                  "total": 64,
+                  "killed": 62
+                },
+                {
+                  "plugin": "dynamic_ui",
+                  "score_bps": 9285,
+                  "unviable": 0,
+                  "total": 56,
+                  "killed": 52
+                },
+                {
+                  "plugin": "goal_driver",
+                  "score_bps": 9230,
+                  "unviable": 0,
+                  "total": 26,
+                  "killed": 24
+                },
+                {
+                  "plugin": "grailguard",
+                  "score_bps": 9090,
+                  "unviable": 0,
+                  "total": 99,
+                  "killed": 87
+                },
+                {
+                  "plugin": "model_registry",
+                  "score_bps": 9384,
+                  "unviable": 0,
+                  "total": 65,
+                  "killed": 61
+                },
+                {
+                  "plugin": "plugin_registry",
+                  "score_bps": 9897,
+                  "unviable": 0,
+                  "total": 98,
+                  "killed": 96
+                },
+                {
+                  "plugin": "protocol_gateway",
+                  "score_bps": 10000,
+                  "unviable": 0,
+                  "total": 10,
+                  "killed": 10
+                },
+                {
+                  "plugin": "repo_maintainer",
+                  "score_bps": 9436,
+                  "unviable": 0,
+                  "total": 71,
+                  "killed": 67
+                },
+                {
+                  "plugin": "session_sync",
+                  "score_bps": 9534,
+                  "unviable": 0,
+                  "total": 86,
+                  "killed": 82
+                },
+                {
+                  "plugin": "trajectory_review",
+                  "score_bps": 9117,
+                  "unviable": 0,
+                  "total": 34,
+                  "killed": 29
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "id": "public_scope_and_security",
+        "label": "Public Scope, Clean-Room & Security Hygiene",
+        "weight": 0.15,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 1.5,
+        "sub_vitals": [
+          {
+            "probe": "zero_copied_assets",
+            "label": "Zero copied external UI assets (.css/.svg/.png/.jpg/.ico)",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "asset_files": []
+            }
+          },
+          {
+            "probe": "zero_privacy_leaks",
+            "label": "Zero forbidden private org/repo/issue identifiers in tracked files",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "violations": []
+            }
+          },
+          {
+            "probe": "zero_hardcoded_local_paths",
+            "label": "Zero hardcoded local filesystem or home directory paths in tracked files",
+            "max_points": 3,
+            "earned": 3,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "violations": []
+            }
+          },
+          {
+            "probe": "grailguard_and_secret_masking",
+            "label": "GrailGuard checks and word-boundary secret masking pass in kernel",
+            "max_points": 1.5,
+            "earned": 1.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "kernel_smoke_ok": true,
+              "output": "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=31/31"
+            }
+          },
+          {
+            "probe": "loopback_only_protocols",
+            "label": "ACP v1 and MCP 2025-03-26 enforce loopback-only binding",
+            "max_points": 1.5,
+            "earned": 1.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "kernel_smoke_ok": true
+            }
+          }
+        ]
+      },
+      {
+        "id": "local_muse_candle_inference",
+        "label": "Custom Muse Ember 1.1 & Alien-Candle Local Inference",
+        "weight": 0.15,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 1.5,
+        "sub_vitals": [
+          {
+            "probe": "models_dev_registry_valid",
+            "label": "config/models_registry.json valid and synced with models.dev schema",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "providers_count": 12
+            }
+          },
+          {
+            "probe": "alien_candle_provider_registered",
+            "label": "alien-candle registered as first-class local live-LLM provider in Pure-Alien plugins & config",
+            "max_points": 3,
+            "earned": 3,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "model_registry_aln": true,
+              "rpc_runtime_aln": true,
+              "models_registry_json": true
+            }
+          },
+          {
+            "probe": "muse_ember_custom_profile",
+            "label": "Custom muse-ember-1.1 + alien-candle profile config and loopback bridge script present",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "config_exists": true,
+              "bridge_exists": true,
+              "in_registry": true
+            }
+          },
+          {
+            "probe": "live_candle_dogfood_receipt",
+            "label": "Verified live alien-candle + alien-harness RPC dogfooding receipt (with honest weight disclosure)",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "schema_version": "1.0.0",
+              "recorded_at": "2026-12-31T15:33:00Z",
+              "ok": true,
+              "profile": "config/muse_ember_alien_candle.json",
+              "provider": "alien-candle",
+              "wire_provider": "openai",
+              "model": "muse-ember-1.1",
+              "engine": "alien-candle-cuda",
+              "backing_weights": "Qwen3-4B",
+              "gpu": "NVIDIA GeForce RTX 5080 (sm_120)",
+              "ssot_disclosure": "meta/muse-ember-1.1 is closed-weights API-only on models.dev and Hugging Face; local alien-candle CUDA serves the custom muse-ember-1.1 profile backed by local Qwen3-4B safetensors weights.",
+              "maintain_self_dryrun": "[PASS] maintain-self: mode=dry-run fork=tony-aikit/alien-harness-desktop upstream=tuannx/alien-harness-desktop upstream_readonly=true profile=alien-candle/muse-ember-1.1 verdict=pass delta_bps=7300 next_stage=ssot-audit",
+              "agul_kernel_ops": 28,
+              "pure_leaf_plugins": 14,
+              "windows_wpf_ade": true,
+              "harness_rpc_exit_code": 0,
+              "harness_rpc_settled": true,
+              "elapsed_ms": 8089,
+              "usage": {
+                "input_tokens": 1452,
+                "output_tokens": 172
+              },
+              "review_excerpt": "- Upstream `tuannx/alien-harness-desktop` is strictly read-only with dry-run enabled by default, ensuring fork-only writes use `auto/*`, `fix/*`, `feat/*`, or `maint/*` branches and never open Draft PRs (BP-M11 compliance).  \n- `dev_gate` complexity and memory budget are protected via strict caps and mutation testing (`&gt;= 9000 bps`, `0` unviable mutants) with no hardcoded paths or credentials.  \n- Windows AGUL kernel and WPF ADE are ready for fork-on-schedule execution, with emitted IR and companion tests passing under `-O2` and `--gc-size 65536`.  \n\nReviewed-By: muse-ember-1.1 (0C/0H/0M)"
+            }
+          }
+        ]
+      },
+      {
+        "id": "default_repo_maintainer",
+        "label": "Built-in Default Repo Maintainer (Self-Dogfooding)",
+        "weight": 0.18,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 1.8,
+        "sub_vitals": [
+          {
+            "probe": "repo_maintainer_leaf_plugin",
+            "label": "Pure-Alien --caps none src/plugins/repo_maintainer.aln + pit tests present & passing",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "src_exists": true,
+              "test_exists": true,
+              "pit_ge_9000": true
+            }
+          },
+          {
+            "probe": "maintainer_default_enabled",
+            "label": "repo-maintainer enabled by default in plugin_registry, automation_scheduler & AGUL kernel",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "in_plugin_registry": true,
+              "in_automation_scheduler": true,
+              "in_agul_kernel": true
+            }
+          },
+          {
+            "probe": "maintainer_cli_and_mcp",
+            "label": "CLI --maintain-self / --vitals-report and MCP ade_maintainer_* tools wired",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "cli_maintain_self": true,
+              "cli_vitals_report": true,
+              "mcp_maintainer_tools": true
+            }
+          },
+          {
+            "probe": "upstream_readonly_and_safety_guards",
+            "label": "Fail-closed upstream read-only, kill-switch, rate cap, zero-draft, untrusted-issue & rollback guards",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "upstream_readonly": true,
+              "rate_cap": true,
+              "pr_doctrine_zero_draft": true,
+              "untrusted_issue_guard": true,
+              "state_machine_rollback": true
+            }
+          },
+          {
+            "probe": "self_maintain_dryrun_pass",
+            "label": "Live alien-harness-desktop --maintain-self --mode dry-run passes on this repo",
+            "max_points": 1.5,
+            "earned": 1.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "output": "[PASS] maintain-self: mode=dry-run fork=tony-aikit/alien-harness-desktop upstream=tuannx/alien-harness-desktop upstream_readonly=true profile=alien-candle/muse-ember-1.1 verdict=pass delta_bps=7300 next_stage=ssot-audit"
+            }
+          }
+        ]
+      },
+      {
+        "id": "studio_and_redteam_doctrine",
+        "label": "AI Kit Studio & Redteam Doctrine Governance",
+        "weight": 0.12,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 1.2,
+        "sub_vitals": [
+          {
+            "probe": "doctrine_docs_and_agents_sync",
+            "label": "AGENTS.md & docs/DOCTRINE.md accurately reflect all leaf plugins and D-00..D-07 / BP-M1..M14 / Redteam rules",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "stale_six_in_agents": false,
+              "has_doctrine_doc": true
+            }
+          },
+          {
+            "probe": "issue_and_pr_templates",
+            "label": ".github/ISSUE_TEMPLATE/task.yml and .github/pull_request_template.md enforce Why/Score/FP/Options/Instruction-Delta/Zero-Draft",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "issue_template_ok": true,
+              "pr_template_ok": true
+            }
+          },
+          {
+            "probe": "deterministic_verdict_json",
+            "label": "Machine-readable vitals/verdict.json (pass|warn|block, deterministic SHA-256 hash, applicability status)",
+            "max_points": 3,
+            "earned": 3,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "rubrics_in_repo": true,
+              "eval_vitals_in_repo": true
+            }
+          },
+          {
+            "probe": "doctrine_kpi_checker",
+            "label": "Automated scripts/measure_doctrine_kpis.mjs verifies doctrine compliance from live SSOT",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "path": "scripts/measure_doctrine_kpis.mjs",
+              "exists": true
+            }
+          }
+        ]
+      },
+      {
+        "id": "alien_upstream_flow",
+        "label": "Alien Upstream Sibling Repo Flow",
+        "weight": 0.1,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 1,
+        "sub_vitals": [
+          {
+            "probe": "alien_rev_pinned",
+            "label": "ALIEN_REV pins exact 40-char upstream alienlang/alien commit SHA",
+            "max_points": 3,
+            "earned": 3,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "alien_rev": "f108ff2586820d6e462a25b31c8c4c7ce7a4d9e4"
+            }
+          },
+          {
+            "probe": "alien_repo_sexp_present",
+            "label": ".alien-repo.sexp declaratively governs allow-non-aln paths",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "exists": true
+            }
+          },
+          {
+            "probe": "ci_and_manual_maintainer_workflows",
+            "label": ".github/workflows/ci.yml and manual-only workflow_dispatch maintainer-loop.yml (zero cron)",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "ci_yml": true,
+              "maintainer_loop_manual_only": true
+            }
+          },
+          {
+            "probe": "reviewed_by_trailer_validator",
+            "label": "Pure-Alien validator enforces Reviewed-By: <model> (0C/0H/0M) trailer contract",
+            "max_points": 2,
+            "earned": 2,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "in_repo_maintainer": true
+            }
+          }
+        ]
+      },
+      {
+        "id": "cross_platform_runtime",
+        "label": "Cross-Platform Runtime, RPC & Footprint",
+        "weight": 0.1,
+        "max_points": 10,
+        "score": 10,
+        "weighted": 1,
+        "sub_vitals": [
+          {
+            "probe": "cli_binary_built_and_compact",
+            "label": "Native alien-harness-desktop binary passes --check-spec and --kernel-smoke",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "binary": "alien-harness-desktop.exe",
+              "size_bytes": 800256,
+              "check_spec": true,
+              "kernel_smoke": true
+            }
+          },
+          {
+            "probe": "live_rpc_smoke_pass",
+            "label": "Live --rpc-smoke passes against real alien-harness --mode rpc",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "output": "[PASS] rpc-smoke: harness=harness-rpc.exe model=deepseek/deepseek-flash bytes=3226 leaf_plugins=15/15"
+            }
+          },
+          {
+            "probe": "bench_sub_10ms",
+            "label": "--bench (10,000 iters) completes under 10 ms (<1.0 us/iter)",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "elapsed_us": 2279,
+              "output": "[PASS] bench: iters=10000 elapsed_us=2279 checksum=3639950"
+            }
+          },
+          {
+            "probe": "cross_platform_verify_gate",
+            "label": "scripts/verify_parity.py runs cleanly cross-platform with explicit [SKIP] for unavailable host tools",
+            "max_points": 2.5,
+            "earned": 2.5,
+            "status": "measured",
+            "passed": true,
+            "evidence": {
+              "cross_platform_skip_semantics": true
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

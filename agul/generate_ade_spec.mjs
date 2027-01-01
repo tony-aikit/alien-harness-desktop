@@ -5,7 +5,13 @@ import { pathToFileURL } from 'node:url';
 const root = process.cwd();
 const agulDist =
   process.env.AGUL_DESKTOP_DIST ||
-  '/Users/tonynguyen/.gemini/antigravity/scratch/Adaptive-Generative-UI-Library-AGUL/packages/desktop/dist/index.js';
+  path.join(root, 'node_modules', '@aikitstudio', 'agul-desktop', 'dist', 'index.js');
+if (!fs.existsSync(agulDist)) {
+  console.error(
+    'AGUL_DESKTOP_DIST is not set or missing. For zero-Node Pure-Alien IR emission run: build/alien-harness-desktop --emit-ir src/ade/ade_surface_ir.aln'
+  );
+  process.exit(1);
+}
 const invPath = process.env.DSH_INVENTORY || '';
 
 const { planDesktopApp, validateDesktopSpec, solveSplitLayout, emitAlienTouchDesktop } =

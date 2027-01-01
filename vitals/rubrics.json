@@ -1,0 +1,98 @@
+{
+  "schema_version": "1.0.0",
+  "project": "alien-harness-desktop",
+  "description": "Deterministic 7-Axis Vitals & Doctrine Scorecard (no LLM judge; explicit measured/skipped/unsupported status per Redteam Doctrine).",
+  "rubric_a": {
+    "name": "Rubric A (7-Axis Pure-Alien, Doctrine & Self-Dogfooding Vitals)",
+    "scale_max": 10,
+    "axes": [
+      {
+        "id": "pure_alien_and_mutation",
+        "label": "Pure-Alien Purity & Mutation Quality",
+        "weight": 0.20,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "ascii_and_loc_budget", "points": 2.0, "label": "All .aln files strict 7-bit ASCII, <=3000 LOC/file, <=150 LOC/fn, <=50 files/dir" },
+          { "probe": "zero_c_rule", "points": 2.0, "label": "Zero C/C++ source or header files (Alien Zero-C Rule)" },
+          { "probe": "strict_caps_none_all", "points": 2.0, "label": "All leaf plugins, AGUL pure modules, and surface IR pass --strict-types --caps none" },
+          { "probe": "dual_runtime_tests_pass", "points": 2.0, "label": "All companion tests pass under both -O2 and --gc-size 65536" },
+          { "probe": "pit_mutation_ge_9000", "points": 2.0, "label": "alien-pit mutation receipts >= 9000 bps with 0 unviable mutants" }
+        ]
+      },
+      {
+        "id": "public_scope_and_security",
+        "label": "Public Scope, Clean-Room & Security Hygiene",
+        "weight": 0.15,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "zero_copied_assets", "points": 2.0, "label": "Zero copied external UI assets (.css/.svg/.png/.jpg/.ico)" },
+          { "probe": "zero_privacy_leaks", "points": 2.0, "label": "Zero forbidden private org/repo/issue identifiers in tracked files" },
+          { "probe": "zero_hardcoded_local_paths", "points": 3.0, "label": "Zero hardcoded local filesystem or home directory paths in tracked files" },
+          { "probe": "grailguard_and_secret_masking", "points": 1.5, "label": "GrailGuard checks and word-boundary secret masking pass in kernel" },
+          { "probe": "loopback_only_protocols", "points": 1.5, "label": "ACP v1 and MCP 2025-03-26 enforce loopback-only binding" }
+        ]
+      },
+      {
+        "id": "local_muse_candle_inference",
+        "label": "Custom Muse Ember 1.1 & Alien-Candle Local Inference",
+        "weight": 0.15,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "models_dev_registry_valid", "points": 2.0, "label": "config/models_registry.json valid and synced with models.dev schema" },
+          { "probe": "alien_candle_provider_registered", "points": 3.0, "label": "alien-candle registered as first-class local live-LLM provider in Pure-Alien plugins & config" },
+          { "probe": "muse_ember_custom_profile", "points": 2.5, "label": "Custom muse-ember-1.1 + alien-candle profile config and loopback bridge script present" },
+          { "probe": "live_candle_dogfood_receipt", "points": 2.5, "label": "Verified live alien-candle + alien-harness RPC dogfooding receipt (with honest weight disclosure)" }
+        ]
+      },
+      {
+        "id": "default_repo_maintainer",
+        "label": "Built-in Default Repo Maintainer (Self-Dogfooding)",
+        "weight": 0.18,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "repo_maintainer_leaf_plugin", "points": 2.5, "label": "Pure-Alien --caps none src/plugins/repo_maintainer.aln + pit tests present & passing" },
+          { "probe": "maintainer_default_enabled", "points": 2.0, "label": "repo-maintainer enabled by default in plugin_registry, automation_scheduler & AGUL kernel" },
+          { "probe": "maintainer_cli_and_mcp", "points": 2.0, "label": "CLI --maintain-self / --vitals-report and MCP ade_maintainer_* tools wired" },
+          { "probe": "upstream_readonly_and_safety_guards", "points": 2.0, "label": "Fail-closed upstream read-only, kill-switch, rate cap, zero-draft, untrusted-issue & rollback guards" },
+          { "probe": "self_maintain_dryrun_pass", "points": 1.5, "label": "Live alien-harness-desktop --maintain-self --mode dry-run passes on this repo" }
+        ]
+      },
+      {
+        "id": "studio_and_redteam_doctrine",
+        "label": "AI Kit Studio & Redteam Doctrine Governance",
+        "weight": 0.12,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "doctrine_docs_and_agents_sync", "points": 2.0, "label": "AGENTS.md & docs/DOCTRINE.md accurately reflect all leaf plugins and D-00..D-07 / BP-M1..M14 / Redteam rules" },
+          { "probe": "issue_and_pr_templates", "points": 2.5, "label": ".github/ISSUE_TEMPLATE/task.yml and .github/pull_request_template.md enforce Why/Score/FP/Options/Instruction-Delta/Zero-Draft" },
+          { "probe": "deterministic_verdict_json", "points": 3.0, "label": "Machine-readable vitals/verdict.json (pass|warn|block, deterministic SHA-256 hash, applicability status)" },
+          { "probe": "doctrine_kpi_checker", "points": 2.5, "label": "Automated scripts/measure_doctrine_kpis.mjs verifies doctrine compliance from live SSOT" }
+        ]
+      },
+      {
+        "id": "alien_upstream_flow",
+        "label": "Alien Upstream Sibling Repo Flow",
+        "weight": 0.10,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "alien_rev_pinned", "points": 3.0, "label": "ALIEN_REV pins exact 40-char upstream alienlang/alien commit SHA" },
+          { "probe": "alien_repo_sexp_present", "points": 2.5, "label": ".alien-repo.sexp declaratively governs allow-non-aln paths" },
+          { "probe": "ci_and_manual_maintainer_workflows", "points": 2.5, "label": ".github/workflows/ci.yml and manual-only workflow_dispatch maintainer-loop.yml (zero cron)" },
+          { "probe": "reviewed_by_trailer_validator", "points": 2.0, "label": "Pure-Alien validator enforces Reviewed-By: <model> (0C/0H/0M) trailer contract" }
+        ]
+      },
+      {
+        "id": "cross_platform_runtime",
+        "label": "Cross-Platform Runtime, RPC & Footprint",
+        "weight": 0.10,
+        "max_points": 10,
+        "sub_vitals": [
+          { "probe": "cli_binary_built_and_compact", "points": 2.5, "label": "Native alien-harness-desktop binary passes --check-spec and --kernel-smoke" },
+          { "probe": "live_rpc_smoke_pass", "points": 2.5, "label": "Live --rpc-smoke passes against real alien-harness --mode rpc" },
+          { "probe": "bench_sub_10ms", "points": 2.5, "label": "--bench (10,000 iters) completes under 10 ms (<1.0 us/iter)" },
+          { "probe": "cross_platform_verify_gate", "points": 2.5, "label": "scripts/verify_parity.py runs cleanly cross-platform with explicit [SKIP] for unavailable host tools" }
+        ]
+      }
+    ]
+  }
+}

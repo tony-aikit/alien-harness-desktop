@@ -1,0 +1,27 @@
+{
+  "profile": "muse-ember-1.1-alien-candle",
+  "registrySource": "https://models.dev/api.json",
+  "provider": "alien-candle",
+  "harnessProvider": "openai",
+  "model": "muse-ember-1.1",
+  "apiBase": "http://127.0.0.1:18461/v1",
+  "apiDialect": "openai",
+  "apiKeyEnv": "ALIEN_CANDLE_API_KEY",
+  "thinkingLevel": "high",
+  "repoMaintainer": {
+    "enabled": true,
+    "dryRunDefault": true,
+    "upstreamReadOnly": true,
+    "forkRepo": "tony-aikit/alien-harness-desktop",
+    "upstreamRepo": "tuannx/alien-harness-desktop",
+    "rateCapRpm": 20,
+    "maxOpenPrs": 15,
+    "maxStackDepth": 3,
+    "minPitBps": 9000
+  },
+  "localRuntime": {
+    "engine": "alien-candle",
+    "loopbackOnly": true,
+    "ssotDisclosure": "meta/muse-ember-1.1 is closed-weights API-only on models.dev; local alien-candle serves the custom muse-ember-1.1 profile backed by user-configured local safetensors/GGUF weights."
+  }
+}

@@ -98,10 +98,12 @@
                               (allow-bash bool) (sandbox-mode str) (sandbox-net-allow bool)
                               (skills-dir str) (allow-web-fetch bool))
       -> ConnectPlan
-    (let* ((enable-live (or has-key (equal provider "ollama")))
+    (let* ((local-prov (or (equal provider "ollama") (equal provider "alien-candle")))
+           (enable-live (or has-key local-prov))
+           (wire-prov (if (equal provider "alien-candle") "openai" provider))
            (writable (writable-mode-p mode))
            (base-args (list "--mode" "rpc" "--no-session"
-                            "--provider" provider
+                            "--provider" wire-prov
                             "--model" model
                             "--api-dialect" api-dialect
                             "--workspace" workspace))

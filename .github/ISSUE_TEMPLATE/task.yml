@@ -1,0 +1,36 @@
+name: Doctrine Task
+description: Create a task or bug report following AI Kit Studio Doctrine (D-01 Why, D-02 Score, D-03 First Principle)
+labels: ["triage"]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why (D-01)
+      description: Root problem or goal, and impact if left unresolved.
+      placeholder: "Why: ...\nIf not fixed: ..."
+    validations:
+      required: true
+  - type: input
+    id: score
+    attributes:
+      label: Score = Impact x Confidence / Effort (D-02)
+      description: Each factor 1..5. Security issues are always S0 priority #1.
+      placeholder: "Score: I5 x C4 / E2 = 10.0 (S1)"
+    validations:
+      required: true
+  - type: textarea
+    id: first_principle
+    attributes:
+      label: First Principle (D-03)
+      description: "(1) Verified SSOT facts, (2) discarded assumption, (3) consequence."
+      placeholder: "1. Fact (SSOT):\n2. Discarded assumption:\n3. Consequence:"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Verification and Evidence (Redteam #2/#12)
+      description: Exact tests, vitals probes, or regression tests required to close this issue.
+      placeholder: "- [ ] make check test pit\n- [ ] vitals/verdict.json == pass"
+    validations:
+      required: true

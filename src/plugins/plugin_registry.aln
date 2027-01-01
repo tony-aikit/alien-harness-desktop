@@ -28,6 +28,7 @@
       (make-pluginentry "action-cards" 'right t t 'write "action-cards")
       (make-pluginentry "codegraph" 'right t nil 'read "codegraph-view")
       (make-pluginentry "goal" 'right t nil 'write "goal-driver")
+      (make-pluginentry "repo-maintainer" 'right t nil 'write "repo-maintainer")
       (make-pluginentry "team" 'bottom t nil 'read "agent-team")
       (make-pluginentry "terminal" 'bottom t nil 'exec "terminal-host")
       (make-pluginentry "approval" 'modal t t 'exec "approval-guard")))

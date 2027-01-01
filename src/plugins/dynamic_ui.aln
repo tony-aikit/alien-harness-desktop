@@ -1,0 +1,140 @@
+;;; src/plugins/dynamic_ui.aln -- Clean-room AGUL Dynamic Interactive UI surface validator,
+;;; risk gate, and 2-way LLM UI event envelope formatter.
+;;; Pure-Alien (--strict-types --caps none) leaf module.
+
+(module dynamic_ui
+  (export
+    SurfaceVerdict make-surfaceverdict surfaceverdict-valid surfaceverdict-code
+    surfaceverdict-max-risk surfaceverdict-requires-confirm
+    ActionCheck make-actioncheck actioncheck-allowed actioncheck-code
+    actioncheck-risk actioncheck-envelope
+    valid-surface-id-p valid-surface-slot-p valid-component-kind-p
+    valid-field-type-p valid-action-kind-p action-kind-risk
+    validate-surface-meta validate-ui-action format-ui-event-envelope)
+
+  ;; Validation verdict for an LLM-authored AGUL dynamic UI surface.
+  (struct SurfaceVerdict
+    (valid bool)
+    (code str)
+    (max-risk sym)
+    (requires-confirm bool))
+
+  ;; Fail-closed validation and envelope result for a user-triggered UI action.
+  (struct ActionCheck
+    (allowed bool)
+    (code str)
+    (risk sym)
+    (envelope str))
+
+  ;; Return true when byte b is allowed in a safe surface or action slug ([a-z0-9_-]).
+  (def- slug-byte-p ((b i64)) -> bool
+    (or (and (fx>= b 97) (fx<= b 122))
+        (and (fx>= b 48) (fx<= b 57))
+        (fx= b 45)
+        (fx= b 95)))
+
+  ;; Verify every byte in s[i..n) is a safe slug byte.
+  (def- slug-bytes-ok-p ((s str) (i i64) (n i64)) -> bool
+    (cond
+      ((fx>= i n) t)
+      ((not (slug-byte-p (byte s i))) nil)
+      (t (slug-bytes-ok-p s (fx+ i 1) n))))
+
+  ;; Validate surface/action identifier slug (1..48 lowercase ASCII [a-z0-9_-], starts alnum).
+  (def valid-surface-id-p ((id str)) -> bool
+    (let ((n (len id)))
+      (and (fx>= n 1)
+           (fx<= n 48)
+           (not (fx= (byte id 0) 45))
+           (not (fx= (byte id 0) 95))
+           (slug-bytes-ok-p id 0 n))))
+
+  ;; Return true when slot is a supported native ADE placement target.
+  (def valid-surface-slot-p ((slot str)) -> bool
+    (or (equal slot "inline")
+        (equal slot "right-dock")
+        (equal slot "both")))
+
+  ;; Return true when kind is a supported Pure-Alien AGUL dynamic widget kind.
+  (def valid-component-kind-p ((kind str)) -> bool
+    (or (equal kind "card")
+        (equal kind "markdown")
+        (equal kind "kpi_row")
+        (equal kind "table")
+        (equal kind "form")
+        (equal kind "field")
+        (equal kind "tabs")
+        (equal kind "progress")
+        (equal kind "code")
+        (equal kind "checklist")
+        (equal kind "action_bar")))
+
+  ;; Return true when field-type is a supported interactive form field input type.
+  (def valid-field-type-p ((field-type str)) -> bool
+    (or (equal field-type "text")
+        (equal field-type "textarea")
+        (equal field-type "number")
+        (equal field-type "select")
+        (equal field-type "checkbox")
+        (equal field-type "slider")))
+
+  ;; Return true when action-kind is a supported 2-way UI callback action kind.
+  (def valid-action-kind-p ((action-kind str)) -> bool
+    (or (equal action-kind "emit_event")
+        (equal action-kind "send_prompt")
+        (equal action-kind "slash_cmd")
+        (equal action-kind "exec_command")))
+
+  ;; Map action kind to fail-closed risk symbol.
+  (def action-kind-risk ((action-kind str)) -> sym
+    (cond
+      ((or (equal action-kind "emit_event") (equal action-kind "send_prompt")) 'low)
+      ((equal action-kind "slash_cmd") 'medium)
+      ((equal action-kind "exec_command") 'high)
+      (t 'critical)))
+
+  ;; Validate surface metadata and bounds (fail-closed on unsafe ids, slots, counts, or depth).
+  (def validate-surface-meta ((id str) (title str) (slot str) (comp-count i64)
+                              (max-depth i64) (has-exec bool)) -> SurfaceVerdict
+    (cond
+      ((not (valid-surface-id-p id))
+       (make-surfaceverdict nil "invalid-surface-id" 'high t))
+      ((or (fx< (len title) 1) (fx> (len title) 120))
+       (make-surfaceverdict nil "invalid-surface-title" 'high t))
+      ((not (valid-surface-slot-p slot))
+       (make-surfaceverdict nil "invalid-surface-slot" 'high t))
+      ((or (fx< comp-count 1) (fx> comp-count 64))
+       (make-surfaceverdict nil "component-count-out-of-bounds" 'high t))
+      ((or (fx< max-depth 1) (fx> max-depth 6))
+       (make-surfaceverdict nil "nesting-depth-out-of-bounds" 'high t))
+      (has-exec
+       (make-surfaceverdict t "surface-ok-confirm-exec" 'high t))
+      (t
+       (make-surfaceverdict t "surface-ok" 'low nil))))
+
+  ;; Format canonical 2-way UI event envelope sent back to the active LLM session.
+  (def format-ui-event-envelope ((surface-id str) (action-id str)
+                                 (action-kind str) (payload str)) -> str
+    (cat "[UI_EVENT surface=\"" surface-id
+         "\" action=\"" action-id
+         "\" kind=\"" action-kind "\"] "
+         payload))
+
+  ;; Validate a triggered UI button/form action (fail-closed when high/critical lacks confirmation).
+  (def validate-ui-action ((surface-id str) (action-id str) (action-kind str)
+                           (confirmed bool) (payload str)) -> ActionCheck
+    (cond
+      ((not (valid-surface-id-p surface-id))
+       (make-actioncheck nil "invalid-surface-id" 'critical ""))
+      ((not (valid-surface-id-p action-id))
+       (make-actioncheck nil "invalid-action-id" 'critical ""))
+      ((not (valid-action-kind-p action-kind))
+       (make-actioncheck nil "unknown-action-kind" 'critical ""))
+      ((fx> (len payload) 4096)
+       (make-actioncheck nil "payload-too-large" 'high ""))
+      (t
+       (let ((risk (action-kind-risk action-kind)))
+         (if (and (or (eq risk 'high) (eq risk 'critical)) (not confirmed))
+           (make-actioncheck nil "confirmation-required" risk "")
+           (make-actioncheck t "action-allowed" risk
+             (format-ui-event-envelope surface-id action-id action-kind payload))))))))

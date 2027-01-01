@@ -68,7 +68,9 @@
                                           "https://api.deepseek.com" "openai" "DEEPSEEK_API_KEY"
                                           nil "/ws"))
          (p-oll (pr/plan-protocol-prompt "hello" "ollama" "gpt-oss:120b"
-                                         "" "openai" "" nil "/ws")))
+                                         "" "openai" "" nil "/ws"))
+         (p-cnd (pr/plan-protocol-prompt "hello" "alien-candle" "muse-ember-1.1"
+                                         "http://127.0.0.1:18461/v1" "openai" "" nil "/ws")))
     (and (assert-true (and (eq (rr/promptroute-action (car p-cost)) 'send-local-slash)
                            (not (rr/connectplan-live-llm (cdr p-cost)))
                            (not (has-arg? (rr/connectplan-args (cdr p-cost)) "--api-base"))) "plan-cost-nokey")
@@ -83,7 +85,10 @@
          (assert-true (and (eq (rr/promptroute-action (car p-miss)) 'missing-key)
                            (not (rr/connectplan-live-llm (cdr p-miss)))) "plan-miss")
          (assert-true (and (eq (rr/promptroute-action (car p-oll)) 'send-live-prompt)
-                           (rr/connectplan-live-llm (cdr p-oll))) "plan-ollama"))))
+                           (rr/connectplan-live-llm (cdr p-oll))) "plan-ollama")
+         (assert-true (and (eq (rr/promptroute-action (car p-cnd)) 'send-live-prompt)
+                           (rr/connectplan-live-llm (cdr p-cnd))
+                           (has-arg? (rr/connectplan-args (cdr p-cnd)) "openai")) "plan-candle"))))
 
 ;; Run all protocol_router tests.
 (def xa-cli-main () -> i64 !io

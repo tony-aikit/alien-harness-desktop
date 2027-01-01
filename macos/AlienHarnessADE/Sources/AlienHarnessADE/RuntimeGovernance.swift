@@ -21,7 +21,7 @@ public struct ADERuntimePolicyConfig: Codable, Sendable {
     allowTerminal: true,
     allowWebFetch: true,
     sandboxBackend: "alien-k8s",
-    alienK8sBinaryPath: "/Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien-k8s/build/alien-k8s",
+    alienK8sBinaryPath: ProcessInfo.processInfo.environment["ALIEN_K8S_BIN"] ?? "",
     alienK8sSystem: "ade-sandbox",
     alienK8sProfile: "lean",
     sandboxFallback: "auto",
@@ -429,7 +429,8 @@ public final class RuntimeGovernanceStore {
     let fm = FileManager.default
     var cands: [String] = []
     if !policy.alienK8sBinaryPath.isEmpty { cands.append(policy.alienK8sBinaryPath) }
-    cands.append("/Users/tonynguyen/.gemini/antigravity/scratch/alienlang/alien-k8s/build/alien-k8s")
+    if let envBin = ProcessInfo.processInfo.environment["ALIEN_K8S_BIN"], !envBin.isEmpty { cands.append(envBin) }
+    cands.append(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/alien-k8s").path)
     if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
       for p in pathEnv.split(separator: ":") {
         cands.append(String(p) + "/alien-k8s")

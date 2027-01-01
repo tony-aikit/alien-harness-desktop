@@ -5,7 +5,7 @@
   (export
     DesktopPane make-desktoppane desktoppane-id desktoppane-title desktoppane-kind
     desktoppane-region desktoppane-min-w desktoppane-min-h
-    default-ade-panes default-ade-keybinds
+    default-ade-panes default-ade-keybinds valid-desktop-target-p
     validate-panes validate-desktop-spec emit-surface-ir-aln)
 
   (import desktop_ir :as dir)
@@ -71,6 +71,12 @@
           ((fx< mw 120) (cat "pane min-w below 120: " pid))
           ((fx< mh 120) (cat "pane min-h below 120: " pid))
           (t (validate-panes-loop (cdr panes) (cons pid seen)))))))
+
+  ;; Return true when target is a supported AGUL Desktop native target.
+  (def valid-desktop-target-p ((target str)) -> bool
+    (or (equal target "alien-touch-macos")
+        (equal target "alien-touch-windows")
+        (equal target "alien-touch-web")))
 
   ;; Validate desktop panes list (must be non-empty and satisfy invariants).
   (def validate-panes ((panes (list DesktopPane))) -> str

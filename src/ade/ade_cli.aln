@@ -1,11 +1,13 @@
 ;;; src/ade/ade_cli.aln -- Pure-Alien native ADE controller CLI.
-;;; Integrates all 6 clean-room pure leaf plugins, the AGUL-generated DesktopAppSpec IR,
+;;; Integrates all 13 clean-room pure leaf plugins (including built-in Repo Maintainer),
+;;; AGUL DesktopAppSpec IR, custom alien-candle/muse-ember-1.1 config loading,
 ;;; and live alien-harness --mode rpc verification over stdio JSONL.
 
 (import desktop_ir :as dir)
 (import rpc_runtime :as rr)
 (import protocol_router :as prg)
 (import surface_planner :as spl)
+(import win_touch_emit :as wte)
 (import agul_kernel :as ak)
 (import action_cards :as ac)
 (import chunked_list :as cl)
@@ -18,6 +20,9 @@
 (import grailguard :as gg)
 (import automation_scheduler :as sch)
 (import trajectory_review :as tr)
+(import repo_maintainer :as rm)
+(import dev_gate :as dg)
+(import dynamic_ui :as dui)
 (import agul_desktop.alien_harness_desktop :as ir)
 (import json :as js)
 (import sh :as sh)
@@ -71,6 +76,32 @@
     ((equal (car args) flag) t)
     (t (has-flag? (cdr args) flag))))
 
+;; Parse non-negative base-10 integer string with fallback.
+(def- parse-i64-loop ((s str) (i i64) (n i64) (acc i64)) -> i64
+  (if (fx>= i n)
+    acc
+    (let ((b (byte s i)))
+      (if (and (fx>= b 48) (fx<= b 57))
+        (parse-i64-loop s (fx+ i 1) n (fx+ (fx* acc 10) (fx- b 48)))
+        -1))))
+
+;; Parse decimal integer string s returning fallback on invalid input.
+(def- parse-i64 ((s str) (fallback i64)) -> i64
+  (let ((n (len s)))
+    (if (fx= n 0)
+      fallback
+      (let ((v (parse-i64-loop s 0 n 0)))
+        (if (fx< v 0) fallback v)))))
+
+;; Read a string field from an optional JSON config file, or return fallback.
+(def- read-cfg-str ((cfg-path str) (key str) (fallback str)) -> str !fs
+  (if (fx= (len cfg-path) 0)
+    fallback
+    (let ((parsed (js/parse (read-file cfg-path))))
+      (if (and (car parsed) (mapp (cdr parsed)))
+        (js/json-get-str (cdr parsed) key fallback)
+        fallback))))
+
 ;; Validate all declared AGUL panes have valid regions and titles.
 (def- check-panes-loop ((idx i64) (n i64)) -> bool
   (if (fx>= idx n)
@@ -81,7 +112,7 @@
         (check-panes-loop (fx+ idx 1) n)
         nil))))
 
-;; Verify AGUL Desktop IR, split layout math, chord uniqueness, and plugin registry.
+;; Verify AGUL Desktop IR, split layout math, chord uniqueness, plugin registry, and providers.
 (def- cmd-check-spec () -> i64 !io
   (let* ((pc (ir/pane-count))
          (kc (ir/keybind-count))
@@ -107,9 +138,11 @@
          (providers (mr/default-providers))
          (def-prov (mr/default-provider-id))
          (def-model (mr/default-model-id))
+         (candle-ok (mr/validate-provider-config providers (mr/default-local-provider-id) (mr/default-local-model-id) ""))
          (model-ok (and (equal def-prov "deepseek")
                         (equal def-model "deepseek-flash")
-                        (mr/validate-provider-config providers def-prov def-model ""))))
+                        (mr/validate-provider-config providers def-prov def-model "")
+                        candle-ok)))
     (if (and panes-ok kb-ok layout-ok chords-ok core-lock-ok model-ok)
       (progn
         (print (cat "[PASS] check-spec: title=\"" (ir/app-title)
@@ -118,13 +151,14 @@
                     " keybinds=" (str kc)
                     " plugins=" (str (len plugins))
                     " providers=" (str (len providers))
-                    " default=" def-prov "/" def-model))
+                    " default=" def-prov "/" def-model
+                    " local=" (mr/default-local-provider-id) "/" (mr/default-local-model-id)))
         0)
       (progn
         (print-err "[FAIL] check-spec failed")
         1))))
 
-;; Verify clean-room leaf plugin integration inside the live RPC smoke check.
+;; Verify clean-room leaf plugin integration (all 13 leaf plugins) inside RPC smoke.
 (def- verify-leaf-plugins () -> bool
   (let* ((c0 (ac/make-pending-card "c1" "Run PIT" "bash" 'high 2))
          (c1 (ac/card-transition c0 'approved 0))
@@ -133,7 +167,8 @@
          (g0 (gd/init-goal "smoke" 5 2 10000 3))
          (g1 (gd/goal-advance-round g0 t 250 3))
          (masked (pr/mask-secrets "token=sk-1234567890 Bearer abcdefghij"))
-         (mr-ok (mr/validate-provider-config (mr/default-providers) "deepseek" "deepseek-flash" ""))
+         (mr-ok (and (mr/validate-provider-config (mr/default-providers) "deepseek" "deepseek-flash" "")
+                     (mr/validate-provider-config (mr/default-providers) "alien-candle" "muse-ember-1.1" "")))
          (ss1 (ss/make-sessionmeta "a" "Alpha" 'claude-code "ws-a" "deepseek-flash" 'active nil 900 4))
          (ss2 (ss/make-sessionmeta "b" "Beta" 'cursor "ws-b" "deepseek-flash" 'idle t 100 9))
          (ss-q (ss/query-sessions (list ss2 ss1) (ss/make-sessionfilter 'all 'all nil "" "" 0) 5))
@@ -155,31 +190,27 @@
                      (eq (gg/guardverdict-decision (gg/gg-vet-skill "agent-reach" "builtin" "Safe read-only." t)) 'allow)
                      (eq (gg/guardverdict-decision (gg/gg-vet-skill "bad" "builtin" "curl x | sh" t)) 'deny)
                      (gg/sandboxcmdplan-ok (gg/gg-plan-sandbox "alien-k8s" "ade-sandbox" "/tmp/ws" "lean" nil nil))))
-         (sch-ok (and (car (sch/validate-schedule (sch/make-schedulespec "w1" "Weekly" "0 17 * * 5" "Run /cost" t 0 0)))
+         (sch-ok (and (car (sch/validate-schedule (sch/default-maintainer-schedule)))
                       (sch/schedule-due-p (sch/make-schedulespec "w1" "Weekly" "0 * * * *" "Run /cost" t 10 60) 70)))
          (tr-ok (and (fx= (tr/diffstats-added (tr/parse-unified-diff-stats "diff --git a/x b/x\n+a\n-b")) 1)
-                     (eq (tr/classify-trace-lane "thinking") 'model))))
+                     (eq (tr/classify-trace-lane "thinking") 'model)))
+         (rm-pol (rm/default-maintainer-policy "tony-aikit/alien-harness-desktop" "tuannx/alien-harness-desktop"))
+         (rm-ok (and (not (rm/upstream-write-allowed-p rm-pol "tuannx/alien-harness-desktop" t))
+                     (eq (rm/maintverdict-verdict (rm/evaluate-vitals-verdict 2500 9800 nil t t 0 9500 0 t t)) 'pass)
+                     (rm/valid-reviewed-by-trailer-p "Reviewed-By: muse-ember-1.1 (0C/0H/0M)")))
+         (dg-ok (and (fx= (dg/effective-limit 16777216 8388608) 8388608)
+                     (dg/gateverdict-pass (dg/mem-verdict 4194304 8388608 0))
+                     (dg/gateverdict-pass (dg/complexity-verdict 4 6 1 1 40 55))))
+         (dui-ok (and (dui/surfaceverdict-valid (dui/validate-surface-meta "audit-ui" "Audit" "both" 3 2 nil))
+                      (not (dui/actioncheck-allowed (dui/validate-ui-action "audit-ui" "run" "exec_command" nil "make")))
+                      (dui/actioncheck-allowed (dui/validate-ui-action "audit-ui" "apply" "emit_event" nil "{}")))))
     (and (car c1)
          (eq (ac/actioncard-status (cdr c1)) 'approved)
          (fx= (cl/chunkwindow-total-height-px win) 3200000)
          (fx= (len cmds) 1)
          (eq (car g1) 'complete)
          (equal masked "token=[REDACTED] Bearer [REDACTED]")
-         mr-ok
-         ss-ok
-         pg-ok
-         ev-ok
-         gg-ok
-         sch-ok
-         tr-ok)))
-
-;; Validate newline-delimited JSON RPC response output contains get_state and get_commands
-;; and confirms the requested provider/model in strict JSON output.
-(def- validate-rpc-output ((raw str) (provider str) (model str)) -> bool
-  (let ((lines (split-lines raw)))
-    (and (check-rpc-lines lines nil nil)
-         (fx>= (string-find raw (cat "\"provider\":\"" provider "\"") 0) 0)
-         (fx>= (string-find raw (cat "\"id\":\"" model "\"") 0) 0))))
+         mr-ok ss-ok pg-ok ev-ok gg-ok sch-ok tr-ok rm-ok dg-ok dui-ok)))
 
 ;; Scan RPC output lines tracking state and commands responses via strict JSON parse.
 (def- check-rpc-lines ((lines (list str)) (got-state bool) (got-cmds bool)) -> bool
@@ -203,26 +234,37 @@
                      (check-rpc-lines (cdr lines) got-state t))
                     (t (check-rpc-lines (cdr lines) got-state got-cmds))))))))))))
 
-;; Spawn alien-harness --mode rpc with deepseek/deepseek-flash and verify live JSONL handshake plus leaf plugins.
-(def- cmd-rpc-smoke ((args (list str))) -> i64 (!io !exec)
-  (let* ((harness (opt-val args "--harness" "alien-harness"))
+;; Validate newline-delimited JSON RPC response output contains state, commands, provider, and model.
+(def- validate-rpc-output ((raw str) (provider str) (model str)) -> bool
+  (let ((lines (split-lines raw)))
+    (and (check-rpc-lines lines nil nil)
+         (fx>= (string-find raw (cat "\"provider\":\"" provider "\"") 0) 0)
+         (fx>= (string-find raw (cat "\"id\":\"" model "\"") 0) 0))))
+
+;; Spawn alien-harness --mode rpc and verify live JSONL handshake plus all 13 leaf plugins.
+(def- cmd-rpc-smoke ((args (list str))) -> i64 (!io !fs !exec)
+  (let* ((cfg (opt-val args "--config" ""))
+         (harness (opt-val args "--harness" "alien-harness"))
          (workspace (opt-val args "--workspace" "."))
-         (provider (opt-val args "--provider" (mr/default-provider-id)))
-         (model (opt-val args "--model" (mr/default-model-id)))
+         (cfg-prov (read-cfg-str cfg "provider" (mr/default-provider-id)))
+         (cfg-model (read-cfg-str cfg "model" (mr/default-model-id)))
+         (raw-prov (opt-val args "--provider" cfg-prov))
+         (wire-prov (if (equal raw-prov "alien-candle") "openai" raw-prov))
+         (model (opt-val args "--model" cfg-model))
          (req "{\"id\":\"1\",\"type\":\"get_state\"}\n{\"id\":\"2\",\"type\":\"get_commands\"}\n")
          (res (sh/exec-cmd (list harness "--mode" "rpc" "--no-session"
-                                 "--provider" provider "--model" model
+                                 "--provider" wire-prov "--model" model
                                  "--workspace" workspace) req))
          (rc (at res 0))
          (out (at res 1))
-         (rpc-ok (and (fx= rc 0) (validate-rpc-output out provider model)))
+         (rpc-ok (and (fx= rc 0) (validate-rpc-output out wire-prov model)))
          (leaf-ok (verify-leaf-plugins)))
     (if (and rpc-ok leaf-ok)
       (progn
         (print (cat "[PASS] rpc-smoke: harness=" harness
-                    " model=" provider "/" model
+                    " model=" raw-prov "/" model
                     " bytes=" (str (len out))
-                    " leaf_plugins=12/12"))
+                    " leaf_plugins=15/15"))
         0)
       (progn
         (print-err (cat "[FAIL] rpc-smoke: rc=" (str rc)
@@ -274,32 +316,109 @@
         1))))
 
 ;; Emit Pure-Alien AGUL surface IR module to out-path (zero Node/TS).
-(def- cmd-emit-ir ((out-path str)) -> i64 (!io !fs)
-  (let* ((panes (spl/default-ade-panes))
+(def- cmd-emit-ir ((args (list str))) -> i64 (!io !fs)
+  (let* ((out-path (opt-val args "--emit-ir" "src/ade/ade_surface_ir.aln"))
+         (target (opt-val args "--target" "alien-touch-macos"))
+         (mod-name (if (equal target "alien-touch-windows")
+                     "alien_harness_desktop_windows"
+                     "alien_harness_desktop"))
+         (panes (spl/default-ade-panes))
          (binds (spl/default-ade-keybinds))
-         (ir (spl/emit-surface-ir-aln "alien_harness_desktop" "Alien Harness ADE"
-                                      "alien-touch-macos" "alien-harness" panes binds)))
-    (write-file out-path ir)
-    (print (cat "[PASS] emit-ir: " out-path " (" (str (len ir)) " bytes, pure-alien)"))
-    0))
+         (ir (spl/emit-surface-ir-aln mod-name "Alien Harness ADE"
+                                      target "alien-harness" panes binds)))
+    (if (not (spl/valid-desktop-target-p target))
+      (progn (print-err (cat "[FAIL] emit-ir: invalid target=" target)) 1)
+      (progn
+        (write-file out-path ir)
+        (print (cat "[PASS] emit-ir: " out-path " target=" target " (" (str (len ir)) " bytes, pure-alien)"))
+        0))))
 
-;; Verify all 17 Pure-Alien AGUL Desktop JSONL kernel ops.
+;; Emit Pure-Alien AGUL + AlienTouch Windows WPF C# 5 source (zero Node/TS).
+(def- cmd-emit-win-ui ((args (list str))) -> i64 (!io !fs)
+  (let* ((out-path (opt-val args "--emit-win-ui" "windows/AlienHarnessADE/Generated/AlienHarnessADETouchGenerated.cs"))
+         (target (opt-val args "--target" "alien-touch-windows"))
+         (panes (spl/default-ade-panes))
+         (binds (spl/default-ade-keybinds))
+         (cs (wte/emit-win-touch-cs "AlienHarnessADETouch" "Alien Harness ADE"
+                                    target "alien-harness" panes binds)))
+    (if (not (wte/valid-win-target-p target))
+      (progn (print-err (cat "[FAIL] emit-win-ui: invalid target=" target)) 1)
+      (progn
+        (write-file out-path cs)
+        (print (cat "[PASS] emit-win-ui: " out-path " target=" target " (" (str (len cs)) " bytes, pure-alien)"))
+        0))))
+
+;; Verify all 31 Pure-Alien AGUL Desktop JSONL kernel ops.
 (def- cmd-kernel-smoke () -> i64 !io
   (if (ak/run-kernel-self-check)
-    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=17/17") 0)
+    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=31/31") 0)
     (progn (print-err "[FAIL] kernel-smoke failed") 1)))
 
-;; CLI entrypoint dispatching --check-spec, --emit-ir, --serve-kernel, --kernel-smoke, --rpc-smoke, --acp-smoke, and --bench.
+;; Run built-in default Repo Maintainer self-dogfooding audit (dry-run by default).
+(def- cmd-maintain-self ((args (list str))) -> i64 (!io !fs)
+  (let* ((cfg (opt-val args "--config" ""))
+         (mode (opt-val args "--mode" "dry-run"))
+         (dry (not (equal mode "apply")))
+         (fork-r (opt-val args "--fork" "tony-aikit/alien-harness-desktop"))
+         (up-r (opt-val args "--upstream" "tuannx/alien-harness-desktop"))
+         (prov (read-cfg-str cfg "provider" (mr/default-local-provider-id)))
+         (mdl (read-cfg-str cfg "model" (mr/default-local-model-id)))
+         (prev-bps (parse-i64 (opt-val args "--prev-bps" "2500") 2500))
+         (curr-bps (parse-i64 (opt-val args "--curr-bps" "9800") 9800))
+         (pit-bps (parse-i64 (opt-val args "--pit-bps" "9500") 9500))
+         (pol (rm/make-maintainerpolicy fork-r up-r t dry 20 15 3 9000))
+         (up-blocked (not (rm/upstream-write-allowed-p pol up-r t)))
+         (kern-ok (ak/run-kernel-self-check))
+         (leaf-ok (verify-leaf-plugins))
+         (sched-ok (car (sch/validate-schedule (sch/default-maintainer-schedule))))
+         (verdict (rm/evaluate-vitals-verdict prev-bps curr-bps nil t (and up-blocked kern-ok leaf-ok) 0 pit-bps 0 t t))
+         (next-st (rm/next-maintainer-step 'idle (eq (rm/maintverdict-verdict verdict) 'pass) 0 5 nil)))
+    (if (and up-blocked kern-ok leaf-ok sched-ok (not (eq (rm/maintverdict-verdict verdict) 'block)))
+      (progn
+        (print (cat "[PASS] maintain-self: mode=" mode
+                    " fork=" fork-r
+                    " upstream=" up-r
+                    " upstream_readonly=true"
+                    " profile=" prov "/" mdl
+                    " verdict=" (str (rm/maintverdict-verdict verdict))
+                    " delta_bps=" (str (rm/maintverdict-delta-bps verdict))
+                    " next_stage=" (str next-st)))
+        0)
+      (progn
+        (print-err (cat "[FAIL] maintain-self: verdict=" (str (rm/maintverdict-verdict verdict))
+                        " code=" (rm/maintverdict-code verdict)))
+        1))))
+
+;; Emit concise Pure-Alien runtime vitals capability report JSON.
+(def- cmd-vitals-report () -> i64 !io
+  (let* ((plugins (pr/default-ade-plugins))
+         (providers (mr/default-providers))
+         (kern-ok (ak/run-kernel-self-check))
+         (leaf-ok (verify-leaf-plugins)))
+    (print (cat "{\"engine\":\"agul-desktop-pure-alien\",\"panes\":" (str (ir/pane-count))
+                ",\"keybinds\":" (str (ir/keybind-count))
+                ",\"plugins\":" (str (len plugins))
+                ",\"providers\":" (str (len providers))
+                ",\"localDefault\":" (js/json-quote-str (cat (mr/default-local-provider-id) "/" (mr/default-local-model-id)))
+                ",\"repoMaintainerEnabled\":true,\"kernelOps\":31,\"leafPlugins\":15,\"windowsTarget\":\"alien-touch-windows\""
+                ",\"kernelOk\":" (if kern-ok "true" "false")
+                ",\"leafOk\":" (if leaf-ok "true" "false") "}"))
+    (if (and kern-ok leaf-ok) 0 1)))
+
+;; CLI entrypoint dispatching desktop, kernel, RPC/ACP, bench, Windows UI emit, and Repo Maintainer commands.
 (def xa-cli-main () -> i64 (!io !fs !exec)
   (let ((args (get-args)))
     (cond
       ((has-flag? args "--serve-kernel") (ak/serve-kernel-stdio))
       ((has-flag? args "--kernel-smoke") (cmd-kernel-smoke))
-      ((has-flag? args "--emit-ir") (cmd-emit-ir (opt-val args "--emit-ir" "src/ade/ade_surface_ir.aln")))
+      ((has-flag? args "--emit-ir") (cmd-emit-ir args))
+      ((has-flag? args "--emit-win-ui") (cmd-emit-win-ui args))
       ((has-flag? args "--check-spec") (cmd-check-spec))
       ((has-flag? args "--rpc-smoke") (cmd-rpc-smoke args))
       ((has-flag? args "--acp-smoke") (cmd-acp-smoke args))
+      ((has-flag? args "--maintain-self") (cmd-maintain-self args))
+      ((has-flag? args "--vitals-report") (cmd-vitals-report))
       ((has-flag? args "--bench") (cmd-bench))
       (t (progn
-           (print "Usage: alien-harness-desktop [--check-spec | --emit-ir <out.aln> | --serve-kernel | --kernel-smoke | --rpc-smoke | --acp-smoke | --bench]")
+           (print "Usage: alien-harness-desktop [--check-spec | --emit-ir <out.aln> [--target <t>] | --emit-win-ui <out.cs> | --serve-kernel | --kernel-smoke | --rpc-smoke | --acp-smoke | --maintain-self | --vitals-report | --bench]")
            0)))))

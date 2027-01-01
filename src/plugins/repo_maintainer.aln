@@ -1,0 +1,191 @@
+;;; src/plugins/repo_maintainer.aln -- Pure-Alien (--strict-types --caps none)
+;;; Built-in default Repo Maintainer for self-dogfooding alien-harness-desktop.
+;;; Enforces fork-only writes (upstream read-only), kill-switch, rate cap,
+;;; AI Kit Studio D-01..D-07 / BP-M1..BP-M14 doctrine scoring & PR gating,
+;;; Redteam Doctrine deterministic verdict + untrusted-issue guard, and
+;;; Alien upstream Reviewed-By trailer + bounded gen-N->gen-N+1 rollback loop.
+
+(module repo_maintainer
+  (export
+    MaintainerPolicy make-maintainerpolicy
+    maintainerpolicy-fork-repo maintainerpolicy-upstream-repo
+    maintainerpolicy-upstream-readonly maintainerpolicy-dry-run
+    maintainerpolicy-rate-cap-rpm maintainerpolicy-max-open-prs
+    maintainerpolicy-max-stack-depth maintainerpolicy-min-pit-bps
+    IssueScore make-issuescore
+    issuescore-impact issuescore-confidence issuescore-effort
+    issuescore-score-bps issuescore-tier issuescore-security
+    MaintVerdict make-maintverdict
+    maintverdict-verdict maintverdict-code
+    maintverdict-delta-bps maintverdict-ratchet-ok
+    default-maintainer-policy upstream-write-allowed-p
+    allowed-maintainer-branch-p rate-cap-allowed-p
+    score-issue issue-text-safe-p validate-pr-doctrine
+    valid-reviewed-by-trailer-p evaluate-vitals-verdict
+    next-maintainer-step)
+
+  (import grailguard :as gg)
+
+  ;; Fail-closed maintainer governance policy for fork self-dogfooding.
+  (struct MaintainerPolicy
+    (fork-repo str)
+    (upstream-repo str)
+    (upstream-readonly bool)
+    (dry-run bool)
+    (rate-cap-rpm i64)
+    (max-open-prs i64)
+    (max-stack-depth i64)
+    (min-pit-bps i64))
+
+  ;; Deterministic AI Kit Studio D-02 issue priority score (I * C * 100 / E).
+  (struct IssueScore
+    (impact i64)
+    (confidence i64)
+    (effort i64)
+    (score-bps i64)
+    (tier sym)
+    (security bool))
+
+  ;; Deterministic machine-readable Redteam/Vitals gate verdict.
+  (struct MaintVerdict
+    (verdict sym)
+    (code str)
+    (delta-bps i64)
+    (ratchet-ok bool))
+
+  ;; Clamp integer v into inclusive range [lo, hi].
+  (def- clamp-i64 ((v i64) (lo i64) (hi i64)) -> i64
+    (cond
+      ((fx< v lo) lo)
+      ((fx> v hi) hi)
+      (t v)))
+
+  ;; Return true when s begins with prefix pfx verbatim.
+  (def- starts-with-p ((s str) (pfx str)) -> bool
+    (let ((sn (len s))
+          (pn (len pfx)))
+      (and (fx>= sn pn) (equal (sub s 0 pn) pfx))))
+
+  ;; Return true when s has a non-empty suffix strictly after prefix pfx.
+  (def- prefixed-nonempty-p ((s str) (pfx str)) -> bool
+    (and (fx> (len s) (len pfx)) (starts-with-p s pfx)))
+
+  ;; Return fail-closed default Repo Maintainer policy (dry-run, upstream read-only).
+  (def default-maintainer-policy ((fork-repo str) (upstream-repo str)) -> MaintainerPolicy
+    (make-maintainerpolicy fork-repo upstream-repo t t 20 15 3 9000))
+
+  ;; Enforce upstream read-only, dry-run default, and fork-only write isolation.
+  (def upstream-write-allowed-p ((pol MaintainerPolicy) (target-repo str) (is-write bool)) -> bool
+    (cond
+      ((not is-write) t)
+      ((maintainerpolicy-dry-run pol) nil)
+      ((fx= (len target-repo) 0) nil)
+      ((and (maintainerpolicy-upstream-readonly pol)
+            (equal target-repo (maintainerpolicy-upstream-repo pol)))
+       nil)
+      ((equal target-repo (maintainerpolicy-fork-repo pol)) t)
+      (t nil)))
+
+  ;; Allow only scoped maintainer branches; forbid main, master, and empty names.
+  (def allowed-maintainer-branch-p ((branch str)) -> bool
+    (cond
+      ((or (fx= (len branch) 0)
+           (equal branch "main")
+           (equal branch "master"))
+       nil)
+      ((or (prefixed-nonempty-p branch "auto/")
+           (prefixed-nonempty-p branch "fix/")
+           (prefixed-nonempty-p branch "feat/")
+           (prefixed-nonempty-p branch "maint/"))
+       t)
+      (t nil)))
+
+  ;; Enforce outbound API rate cap (hard ceiling 30 req/min, fail-closed on negative).
+  (def rate-cap-allowed-p ((pol MaintainerPolicy) (used-rpm i64)) -> bool
+    (let ((cap (clamp-i64 (maintainerpolicy-rate-cap-rpm pol) 1 30)))
+      (and (fx>= used-rpm 0) (fx< used-rpm cap))))
+
+  ;; Compute D-02 Score = (Impact * Confidence * 100) / Effort with security priority #1.
+  (def score-issue ((impact i64) (confidence i64) (effort i64) (security bool)) -> IssueScore
+    (let* ((im (clamp-i64 impact 1 5))
+           (co (clamp-i64 confidence 1 5))
+           (ef (clamp-i64 effort 1 5))
+           (bps (fx/ (fx* (fx* im co) 100) ef))
+           (tier (cond
+                   (security 's0)
+                   ((fx>= bps 1000) 's1)
+                   ((fx>= bps 400) 's2)
+                   (t 's3))))
+      (make-issuescore im co ef bps tier security)))
+
+  ;; Redteam Doctrine #8: treat issue prose as attacker-controlled data via GrailGuard.
+  (def issue-text-safe-p ((txt str)) -> bool
+    (let ((scan (gg/gg-scan-text txt)))
+      (cond
+        ((eq (gg/guardverdict-decision scan) 'deny) nil)
+        ((fx>= (string-find txt "--no-verify" 0) 0) nil)
+        ((fx>= (string-find txt "bash -c" 0) 0) nil)
+        ((fx>= (string-find txt "curl " 0) 0) nil)
+        (t t))))
+
+  ;; Validate PR metadata against AI Kit Studio BP-M1, BP-M2, BP-M3, and BP-M11 (Zero Draft).
+  (def validate-pr-doctrine ((has-why bool) (has-score bool) (has-fp bool)
+                             (has-options bool) (has-inst-delta bool) (has-closes bool)
+                             (is-draft bool) (open-prs i64) (stack-depth i64)
+                             (dup-issue-prs i64)) -> (pair bool str)
+    (cond
+      (is-draft (cons nil "bp-m11-draft-pr-forbidden"))
+      ((fx> dup-issue-prs 0) (cons nil "bp-m3-duplicate-issue-pr"))
+      ((fx> open-prs 15) (cons nil "bp-m2-wip-backpressure"))
+      ((fx> stack-depth 3) (cons nil "bp-m2-stack-too-deep"))
+      ((not has-why) (cons nil "bp-m1-missing-why"))
+      ((not has-score) (cons nil "bp-m1-missing-score"))
+      ((not has-fp) (cons nil "bp-m1-missing-first-principle"))
+      ((not has-options) (cons nil "bp-m1-missing-options"))
+      ((not has-inst-delta) (cons nil "bp-m1-missing-instruction-delta"))
+      ((not has-closes) (cons nil "bp-m1-missing-closes"))
+      (t (cons t "doctrine-ok"))))
+
+  ;; Validate Alien upstream independent review trailer format:
+  ;; Reviewed-By: <model>[, ...] (0C/0H/0M[/NL])
+  (def valid-reviewed-by-trailer-p ((line str)) -> bool
+    (let ((n (len line))
+          (score-idx (string-find line " (0C/0H/0M" 13)))
+      (and (starts-with-p line "Reviewed-By: ")
+           (fx> score-idx 13)
+           (fx= (byte line (fx- n 1)) 41))))
+
+  ;; Evaluate deterministic Redteam & Monotonic Vitals Ratchet verdict (pass | warn | block).
+  (def evaluate-vitals-verdict ((prev-bps i64) (curr-bps i64) (kill-switch bool)
+                                (ssot-ok bool) (sec-ok bool) (unmapped i64)
+                                (pit-bps i64) (unviable i64) (zero-c-ok bool)
+                                (ascii-ok bool)) -> MaintVerdict
+    (let* ((delta (fx- curr-bps prev-bps))
+           (ratchet-ok (fx>= curr-bps prev-bps)))
+      (cond
+        (kill-switch (make-maintverdict 'block "kill-switch-active" delta ratchet-ok))
+        ((not ssot-ok) (make-maintverdict 'block "ssot-violation" delta ratchet-ok))
+        ((not sec-ok) (make-maintverdict 'block "security-hygiene-failed" delta ratchet-ok))
+        ((fx> unmapped 0) (make-maintverdict 'block "unmapped-claims" delta ratchet-ok))
+        ((not zero-c-ok) (make-maintverdict 'block "zero-c-violation" delta ratchet-ok))
+        ((not ascii-ok) (make-maintverdict 'block "ascii-loc-violation" delta ratchet-ok))
+        ((fx> unviable 0) (make-maintverdict 'block "unviable-mutants" delta ratchet-ok))
+        ((not ratchet-ok) (make-maintverdict 'block "vitals-regression" delta nil))
+        ((fx< pit-bps 9000) (make-maintverdict 'warn "pit-below-9000" delta t))
+        (t (make-maintverdict 'pass "ok" delta t)))))
+
+  ;; Advance the bounded gen-N -> gen-N+1 self-dogfooding state machine with fail-closed rollback.
+  (def next-maintainer-step ((stage sym) (gate-ok bool) (round i64)
+                             (max-rounds i64) (kill-switch bool)) -> sym
+    (cond
+      (kill-switch 'halted-kill)
+      ((fx>= round max-rounds) 'halted-budget)
+      ((not gate-ok) 'rollback)
+      ((eq stage 'idle) 'ssot-audit)
+      ((eq stage 'ssot-audit) 'vitals-probe)
+      ((eq stage 'vitals-probe) 'plan-fix)
+      ((eq stage 'plan-fix) 'edit-verify)
+      ((eq stage 'edit-verify) 'pit-gate)
+      ((eq stage 'pit-gate) 'verdict-emit)
+      ((eq stage 'verdict-emit) 'done)
+      (t 'done))))

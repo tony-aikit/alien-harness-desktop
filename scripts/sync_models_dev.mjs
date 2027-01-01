@@ -98,6 +98,62 @@ const CORE_PROVIDERS = [
     defaultEnvKey: 'OLLAMA_API_KEY',
     doc: 'https://ollama.com/docs',
   },
+  {
+    id: 'meta',
+    upstreamId: 'meta',
+    name: 'Meta',
+    dialect: 'openai',
+    defaultApiBase: 'https://api.meta.ai/v1',
+    defaultEnvKey: 'META_API_KEY',
+    doc: 'https://api.meta.ai',
+  },
+  {
+    id: 'alien-candle',
+    upstreamId: null,
+    name: 'Alien Candle (Local GPU/WASM)',
+    dialect: 'openai',
+    defaultApiBase: 'http://127.0.0.1:18461/v1',
+    defaultEnvKey: 'ALIEN_CANDLE_API_KEY',
+    doc: 'https://github.com/alienlang/alien',
+    localModels: [
+      {
+        id: 'muse-ember-1.1',
+        name: 'Muse Ember 1.1 (Alien-Candle Local Profile)',
+        contextWindow: 1048576,
+        maxOutput: 524288,
+        inputCostPerM: 0,
+        outputCostPerM: 0,
+        cacheReadCostPerM: 0,
+        reasoning: true,
+        toolCall: true,
+        vision: false,
+      },
+      {
+        id: 'qwen3-4b',
+        name: 'Qwen3-4B (Alien-Candle CUDA)',
+        contextWindow: 32768,
+        maxOutput: 8192,
+        inputCostPerM: 0,
+        outputCostPerM: 0,
+        cacheReadCostPerM: 0,
+        reasoning: true,
+        toolCall: true,
+        vision: false,
+      },
+      {
+        id: 'qwen3-8b',
+        name: 'Qwen3-8B (Alien-Candle CUDA)',
+        contextWindow: 32768,
+        maxOutput: 8192,
+        inputCostPerM: 0,
+        outputCostPerM: 0,
+        cacheReadCostPerM: 0,
+        reasoning: true,
+        toolCall: true,
+        vision: false,
+      },
+    ],
+  },
 ];
 
 function normalizeModel(m) {
@@ -146,6 +202,17 @@ const upstream = await fetchUpstream();
 const totalUpstreamProviders = Object.keys(upstream).length;
 
 const providers = CORE_PROVIDERS.map((spec) => {
+  if (Array.isArray(spec.localModels)) {
+    return {
+      id: spec.id,
+      name: spec.name,
+      dialect: spec.dialect,
+      apiBase: spec.defaultApiBase,
+      envKey: spec.defaultEnvKey,
+      doc: spec.doc,
+      models: spec.localModels,
+    };
+  }
   const raw = upstream[spec.upstreamId] || upstream[spec.id] || {};
   const rawModels = raw.models && typeof raw.models === 'object' ? Object.values(raw.models) : [];
   const activeModels = rawModels
