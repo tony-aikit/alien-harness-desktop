@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
-  "evaluated_at": "2026-12-31T17:08:02.734Z",
-  "head_sha": "85f12e21877079699752a3175b7f263beafccfb6",
+  "evaluated_at": "2027-01-01T03:45:25.414Z",
+  "head_sha": "977ef02af1500d316d8cea7b81294cd0d779a40b",
   "rubric_a": {
     "name": "Rubric A (7-Axis Pure-Alien, Doctrine & Self-Dogfooding Vitals)",
     "scale_max": 10,
@@ -24,7 +24,7 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "aln_count": 44,
+              "aln_count": 46,
               "non_ascii": [],
               "over_3000_loc": [],
               "over_150_fn": [],
@@ -52,7 +52,7 @@
             "evidence": {
               "status": "measured",
               "passed": true,
-              "modules": 21
+              "modules": 22
             }
           },
           {
@@ -65,7 +65,7 @@
             "evidence": {
               "status": "measured",
               "passed": true,
-              "suites": 19
+              "suites": 20
             }
           },
           {
@@ -76,8 +76,8 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "plugins_total": 14,
-              "measured": 14,
+              "plugins_total": 15,
+              "measured": 15,
               "missing": [],
               "failed": [],
               "scores": [
@@ -122,6 +122,13 @@
                   "unviable": 0,
                   "total": 64,
                   "killed": 62
+                },
+                {
+                  "plugin": "dynamic_ui",
+                  "score_bps": 9285,
+                  "unviable": 0,
+                  "total": 56,
+                  "killed": 52
                 },
                 {
                   "plugin": "goal_driver",
@@ -234,7 +241,7 @@
             "passed": true,
             "evidence": {
               "kernel_smoke_ok": true,
-              "output": "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=28/28"
+              "output": "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=31/31"
             }
           },
           {
@@ -535,7 +542,7 @@
             "passed": true,
             "evidence": {
               "binary": "alien-harness-desktop.exe",
-              "size_bytes": 784896,
+              "size_bytes": 800256,
               "check_spec": true,
               "kernel_smoke": true
             }
@@ -548,7 +555,7 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "output": "[PASS] rpc-smoke: harness=harness-rpc.exe model=deepseek/deepseek-flash bytes=3226 leaf_plugins=14/14"
+              "output": "[PASS] rpc-smoke: harness=harness-rpc.exe model=deepseek/deepseek-flash bytes=3226 leaf_plugins=15/15"
             }
           },
           {
@@ -559,8 +566,8 @@
             "status": "measured",
             "passed": true,
             "evidence": {
-              "elapsed_us": 2446,
-              "output": "[PASS] bench: iters=10000 elapsed_us=2446 checksum=3639950"
+              "elapsed_us": 2279,
+              "output": "[PASS] bench: iters=10000 elapsed_us=2279 checksum=3639950"
             }
           },
           {
