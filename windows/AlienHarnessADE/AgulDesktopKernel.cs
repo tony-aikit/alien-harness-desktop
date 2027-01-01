@@ -62,6 +62,22 @@ namespace AlienHarnessADE
     public int Removed;
   }
 
+  public sealed class AgulUiSurfaceVerdict
+  {
+    public bool Valid;
+    public string Code;
+    public string MaxRisk;
+    public bool RequiresConfirm;
+  }
+
+  public sealed class AgulUiActionCheck
+  {
+    public bool Allowed;
+    public string Code;
+    public string Risk;
+    public string Envelope;
+  }
+
   public sealed class AgulDesktopKernel : IDisposable
   {
     private readonly object _sync = new object();
@@ -512,6 +528,79 @@ namespace AlienHarnessADE
       req["loc0"] = loc0; req["loc1"] = loc1;
       req["test"] = isTest ? 1 : 0;
       return Call(req);
+    }
+
+    public AgulUiSurfaceVerdict UiValidateSurface(string surfaceId, string title, string slot, int componentCount, int maxDepth, bool hasExecAction)
+    {
+      Dictionary<string, object> req = new Dictionary<string, object>();
+      req["op"] = "ui_validate_surface";
+      req["surfaceId"] = surfaceId ?? "";
+      req["title"] = title ?? "";
+      req["slot"] = string.IsNullOrEmpty(slot) ? "inline" : slot;
+      req["componentCount"] = componentCount;
+      req["maxDepth"] = maxDepth;
+      req["hasExecAction"] = hasExecAction;
+      Dictionary<string, object> r = Call(req);
+      AgulUiSurfaceVerdict v = new AgulUiSurfaceVerdict();
+      if (r != null && JsonLite.GetBool(r, "ok", false))
+      {
+        v.Valid = JsonLite.GetBool(r, "valid", false);
+        v.Code = JsonLite.GetStr(r, "code", "unknown");
+        v.MaxRisk = JsonLite.GetStr(r, "maxRisk", "high");
+        v.RequiresConfirm = JsonLite.GetBool(r, "requiresConfirm", true);
+        return v;
+      }
+      bool ok = !string.IsNullOrEmpty(surfaceId) && !string.IsNullOrEmpty(title) &&
+                componentCount >= 1 && componentCount <= 64 && maxDepth >= 1 && maxDepth <= 6 &&
+                (slot == "inline" || slot == "right-dock" || slot == "both");
+      v.Valid = ok;
+      v.Code = ok ? (hasExecAction ? "surface-ok-confirm-exec" : "surface-ok") : "fallback-invalid";
+      v.MaxRisk = hasExecAction ? "high" : "low";
+      v.RequiresConfirm = hasExecAction || !ok;
+      return v;
+    }
+
+    public bool UiValidateKind(string kind, string fieldType)
+    {
+      Dictionary<string, object> req = new Dictionary<string, object>();
+      req["op"] = "ui_validate_kind";
+      req["kind"] = kind ?? "";
+      req["fieldType"] = fieldType ?? "";
+      Dictionary<string, object> r = Call(req);
+      if (r != null && JsonLite.GetBool(r, "ok", false))
+      {
+        return JsonLite.GetBool(r, "kindValid", false) && JsonLite.GetBool(r, "fieldValid", false);
+      }
+      return kind == "card" || kind == "markdown" || kind == "kpi_row" || kind == "table" ||
+             kind == "form" || kind == "field" || kind == "tabs" || kind == "progress" ||
+             kind == "code" || kind == "checklist" || kind == "action_bar";
+    }
+
+    public AgulUiActionCheck UiFormatEvent(string surfaceId, string actionId, string actionKind, bool confirmed, string payload)
+    {
+      Dictionary<string, object> req = new Dictionary<string, object>();
+      req["op"] = "ui_format_event";
+      req["surfaceId"] = surfaceId ?? "";
+      req["actionId"] = actionId ?? "";
+      req["actionKind"] = string.IsNullOrEmpty(actionKind) ? "emit_event" : actionKind;
+      req["confirmed"] = confirmed;
+      req["payload"] = payload ?? "{}";
+      Dictionary<string, object> r = Call(req);
+      AgulUiActionCheck ac = new AgulUiActionCheck();
+      if (r != null && JsonLite.GetBool(r, "ok", false))
+      {
+        ac.Allowed = JsonLite.GetBool(r, "allowed", false);
+        ac.Code = JsonLite.GetStr(r, "code", "denied");
+        ac.Risk = JsonLite.GetStr(r, "risk", "high");
+        ac.Envelope = JsonLite.GetStr(r, "envelope", "");
+        return ac;
+      }
+      bool high = actionKind == "exec_command";
+      ac.Allowed = !(high && !confirmed);
+      ac.Code = ac.Allowed ? "action-allowed" : "confirmation-required";
+      ac.Risk = high ? "high" : "low";
+      ac.Envelope = ac.Allowed ? ("[UI_EVENT surface=\"" + surfaceId + "\" action=\"" + actionId + "\" kind=\"" + actionKind + "\"] " + (payload ?? "{}")) : "";
+      return ac;
     }
   }
 }

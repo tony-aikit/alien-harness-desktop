@@ -36,6 +36,7 @@ PLUGINS = [
     "trajectory_review",
     "repo_maintainer",
     "dev_gate",
+    "dynamic_ui",
 ]
 
 

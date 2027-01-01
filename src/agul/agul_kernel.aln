@@ -15,6 +15,7 @@
   (import trajectory_review :as tr)
   (import repo_maintainer :as rm)
   (import dev_gate :as dg)
+  (import dynamic_ui :as dui)
   (import json :as js)
 
   ;; Read string field from JSON map object with fallback.
@@ -371,6 +372,45 @@
       (sub line 3 (len line))
       line))
 
+  ;; Handle AGUL dynamic interactive UI ops (ui_*), kept apart from dispatch-op.
+  (def- (dispatch-ui-op v) ((id str) (op str) (obj (map str v))) -> str
+    (cond
+      ((equal op "ui_validate_surface")
+       (let ((sv (dui/validate-surface-meta
+                   (j-str obj "surfaceId" "")
+                   (j-str obj "title" "")
+                   (j-str obj "slot" "inline")
+                   (j-int obj "componentCount" 0)
+                   (j-int obj "maxDepth" 1)
+                   (j-bool obj "hasExecAction" nil))))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"valid\":" (if (dui/surfaceverdict-valid sv) "true" "false")
+              ",\"code\":" (js/json-quote-str (dui/surfaceverdict-code sv))
+              ",\"maxRisk\":" (js/json-quote-str (str (dui/surfaceverdict-max-risk sv)))
+              ",\"requiresConfirm\":" (if (dui/surfaceverdict-requires-confirm sv) "true" "false") "}")))
+      ((equal op "ui_validate_kind")
+       (let ((kv (dui/valid-component-kind-p (j-str obj "kind" "")))
+             (ft (j-str obj "fieldType" "")))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"kindValid\":" (if kv "true" "false")
+              ",\"fieldValid\":" (if (or (fx= (len ft) 0) (dui/valid-field-type-p ft)) "true" "false") "}")))
+      ((equal op "ui_format_event")
+       (let* ((safe-payload (rr/mask-secrets-line (j-str obj "payload" "{}")))
+              (ac (dui/validate-ui-action
+                    (j-str obj "surfaceId" "")
+                    (j-str obj "actionId" "")
+                    (j-str obj "actionKind" "emit_event")
+                    (j-bool obj "confirmed" nil)
+                    safe-payload)))
+         (cat "{\"id\":" (js/json-quote-str id)
+              ",\"ok\":true,\"allowed\":" (if (dui/actioncheck-allowed ac) "true" "false")
+              ",\"code\":" (js/json-quote-str (dui/actioncheck-code ac))
+              ",\"risk\":" (js/json-quote-str (str (dui/actioncheck-risk ac)))
+              ",\"envelope\":" (js/json-quote-str (dui/actioncheck-envelope ac)) "}")))
+      (t
+       (cat "{\"id\":" (js/json-quote-str id)
+            ",\"ok\":false,\"error\":" (js/json-quote-str (cat "unknown op: " op)) "}"))))
+
   ;; Process one JSONL request line and return one JSONL response line.
   (def handle-kernel-line ((line str)) -> str
     (let ((parsed (js/parse (strip-utf8-bom line))))
@@ -380,9 +420,10 @@
           (if (not (mapp v))
             "{\"id\":\"\",\"ok\":false,\"error\":\"non_object\"}"
             (let ((op (j-str v "op" "")))
-              (if (fx= (string-find op "dev_" 0) 0)
-                (dispatch-dev-op (j-str v "id" "") op v)
-                (dispatch-op (j-str v "id" "") op v))))))))
+              (cond
+                ((fx= (string-find op "dev_" 0) 0) (dispatch-dev-op (j-str v "id" "") op v))
+                ((fx= (string-find op "ui_" 0) 0) (dispatch-ui-op (j-str v "id" "") op v))
+                (t (dispatch-op (j-str v "id" "") op v)))))))))
 
   ;; Persistent stdio JSONL server loop (exits cleanly on EOF).
   (def serve-kernel-stdio () -> i64 !io
@@ -475,6 +516,27 @@
            (fx>= (string-find d5 "\"pass\":false" 0) 0)
            (fx>= (string-find d5 "\"advisory\":false" 0) 0))))
 
-  ;; Verify all 28 kernel JSONL ops in-process.
+  ;; Verify AGUL dynamic interactive UI kernel ops (29..31: ui_validate_surface, ui_validate_kind, ui_format_event).
+  (def- self-check-dynamic-ui () -> bool
+    (let ((u1 (handle-kernel-line "{\"id\":\"31\",\"op\":\"ui_validate_surface\",\"surfaceId\":\"vitals-dash\",\"title\":\"Vitals Dashboard\",\"slot\":\"both\",\"componentCount\":4,\"maxDepth\":2,\"hasExecAction\":false}"))
+          (u2 (handle-kernel-line "{\"id\":\"32\",\"op\":\"ui_validate_surface\",\"surfaceId\":\"../bad\",\"title\":\"Bad\",\"slot\":\"inline\",\"componentCount\":1,\"maxDepth\":1,\"hasExecAction\":false}"))
+          (u3 (handle-kernel-line "{\"id\":\"33\",\"op\":\"ui_validate_kind\",\"kind\":\"table\",\"fieldType\":\"slider\"}"))
+          (u4 (handle-kernel-line "{\"id\":\"34\",\"op\":\"ui_validate_kind\",\"kind\":\"webview\",\"fieldType\":\"html\"}"))
+          (u5 (handle-kernel-line "{\"id\":\"35\",\"op\":\"ui_format_event\",\"surfaceId\":\"vitals-dash\",\"actionId\":\"run_cmd\",\"actionKind\":\"exec_command\",\"confirmed\":false,\"payload\":\"make test\"}"))
+          (u6 (handle-kernel-line "{\"id\":\"36\",\"op\":\"ui_format_event\",\"surfaceId\":\"vitals-dash\",\"actionId\":\"submit_cfg\",\"actionKind\":\"emit_event\",\"confirmed\":false,\"payload\":\"tok=sk-1234567890\"}")))
+      (and (fx>= (string-find u1 "\"valid\":true" 0) 0)
+           (fx>= (string-find u1 "\"surface-ok\"" 0) 0)
+           (fx>= (string-find u2 "\"valid\":false" 0) 0)
+           (fx>= (string-find u2 "\"invalid-surface-id\"" 0) 0)
+           (fx>= (string-find u3 "\"kindValid\":true" 0) 0)
+           (fx>= (string-find u3 "\"fieldValid\":true" 0) 0)
+           (fx>= (string-find u4 "\"kindValid\":false" 0) 0)
+           (fx>= (string-find u4 "\"fieldValid\":false" 0) 0)
+           (fx>= (string-find u5 "\"allowed\":false" 0) 0)
+           (fx>= (string-find u5 "\"confirmation-required\"" 0) 0)
+           (fx>= (string-find u6 "\"allowed\":true" 0) 0)
+           (fx>= (string-find u6 "[REDACTED]" 0) 0))))
+
+  ;; Verify all 31 kernel JSONL ops in-process.
   (def run-kernel-self-check () -> bool
-    (and (self-check-core-and-guard) (self-check-maintainer) (self-check-dev-gate))))
+    (and (self-check-core-and-guard) (self-check-maintainer) (self-check-dev-gate) (self-check-dynamic-ui))))

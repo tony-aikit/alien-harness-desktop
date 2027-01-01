@@ -1,6 +1,6 @@
 # AGENTS.md -- alien-harness-desktop
 
-Pure-Alien Native Desktop ADE, clean-room plugin suite (14 leaf plugins), and
+Pure-Alien Native Desktop ADE, clean-room plugin suite (15 leaf plugins), and
 built-in default Repo Maintainer built with AGUL Desktop IR (`alien-touch-macos`
 + `alien-touch-windows`), AlienTouch (`AM_PROFILE_UI_V1`), native macOS Swift 6 /
 SwiftUI, native Windows x64 WPF, local Alien-Candle inference (`muse-ember-1.1`
@@ -15,6 +15,24 @@ Read these upstream and repository doctrine documents before making changes:
 - Alien Reviewer Playbook: `https://github.com/alienlang/alien/blob/main/docs/agent-roles/reviewer.md`
 - Alien Docs and CI Playbook: `https://github.com/alienlang/alien/blob/main/docs/agent-roles/docs-ci.md`
 - Repository Doctrine (AI Kit Studio D-00..D-07 / BP-M1..BP-M14 + Redteam Doctrine + Maintainer Contract): [docs/DOCTRINE.md](docs/DOCTRINE.md)
+- LLM Interactive UI Authoring Playbook (AGUL Dynamic Canvas + Native Panes): [docs/LLM_UI_AUTHORING.md](docs/LLM_UI_AUTHORING.md)
+
+## Dynamic Interactive UI Authoring (Zero-Rebuild AGUL Canvas)
+
+When the user asks for an interactive dashboard, configurator form, filterable table, triage
+checklist, or custom visual workflow, you can render deep native WPF/AGUL interactive UIs
+immediately without rebuilding the desktop app:
+
+1. **Inline chat surface:** emit a fenced ```` ```agul-ui ```` JSON block directly in your reply.
+2. **Persistent hot-reload panel:** call `write` with workspace-relative path
+   `.alien-harness/ui/<surface-id>.json` (auto-loaded in the Right Dock **Canvas** tab).
+3. **Validated schema (`src/plugins/dynamic_ui.aln`):**
+   - `id` (`[a-z0-9][a-z0-9_-]*`, 1..48 chars), `title` (1..120 chars), `slot` (`inline` | `right-dock` | `both`), `components` (1..64 nodes, depth `<= 6`).
+   - Supported native widget `kind`s: `kpi_row`, `markdown`, `progress`, `tabs`, `card`, `table` (searchable/sortable/selectable), `checklist`, `form`, `field` (`text`, `textarea`, `number`, `select`, `checkbox`, `slider`), `code`, `action_bar`.
+   - Supported button `actionKind`s: `emit_event` (returns `[UI_EVENT surface="..." action="..." kind="emit_event"] <json-state>`), `send_prompt` (interpolates `{{fieldId}}`), `slash_cmd`, and `exec_command` (always confirmation-gated).
+   - Minimal canonical example:
+     `{"version":1,"id":"audit-ui","title":"Repo Audit","slot":"both","components":[{"kind":"kpi_row","items":[{"label":"Vitals","value":"10/10","tone":"success"}]},{"kind":"form","id":"f1","fields":[{"kind":"field","id":"mod","label":"Module","fieldType":"select","options":["all","dynamic_ui"],"default":"all"},{"kind":"field","id":"min_bps","label":"Min PIT","fieldType":"slider","min":9000,"max":10000,"step":100,"default":9500}]},{"kind":"action_bar","actions":[{"id":"apply","label":"Apply","actionKind":"emit_event","style":"primary"}]}]}`
+   - Read [docs/LLM_UI_AUTHORING.md](docs/LLM_UI_AUTHORING.md) for complete examples and native compile-time UI extension steps.
 
 ## Rules
 
@@ -30,8 +48,8 @@ Read these upstream and repository doctrine documents before making changes:
     80-100) with a `;;` docblock directly above each function, and at most 50
     tracked files per directory.
   - Every handwritten `.aln` file must pass `alien-fmt --check`.
-  - All 14 pure leaf plugins (`src/plugins/*.aln`, including `repo_maintainer.aln`
-    and `dev_gate.aln`), 5 pure AGUL modules
+  - All 15 pure leaf plugins (`src/plugins/*.aln`, including `repo_maintainer.aln`,
+    `dev_gate.aln`, and `dynamic_ui.aln`), 5 pure AGUL modules
     (`src/agul/*.aln`, including `win_touch_emit.aln`), and emitted IR
     (`src/ade/ade_surface_ir.aln`, `src/ade/ade_surface_ir_windows.aln`) must pass
     `alien --check-only --strict-types --caps none`.

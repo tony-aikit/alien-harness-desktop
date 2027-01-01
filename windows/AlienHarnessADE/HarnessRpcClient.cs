@@ -72,7 +72,7 @@ namespace AlienHarnessADE
       new string[] { "find", "Find workspace files by glob (* / **) or substring", "pattern, path?, limit?" },
       new string[] { "bash", "Run bounded shell command in workspace allowlist env", "command, timeout?" },
       new string[] { "edit", "Replace one unique substring atomically in a file (act/architect)", "path, old_text, new_text" },
-      new string[] { "write", "Create or atomically overwrite a workspace file (act/architect)", "path, content" },
+      new string[] { "write", "Create/overwrite workspace file (use .alien-harness/ui/<id>.json to hot-load live AGUL Dynamic UI)", "path, content" },
       new string[] { "recall_memory", "Hybrid BM25 + vector search over embedded AlienDB memory", "query, limit?" },
       new string[] { "spawn_subagent", "Spawn supervised child worker actor/process in local fleet", "name, role?, command?" },
       new string[] { "send_message", "Send durable blackboard message to another worker", "to, body, from?" },

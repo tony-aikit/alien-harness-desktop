@@ -22,6 +22,7 @@
 (import trajectory_review :as tr)
 (import repo_maintainer :as rm)
 (import dev_gate :as dg)
+(import dynamic_ui :as dui)
 (import agul_desktop.alien_harness_desktop :as ir)
 (import json :as js)
 (import sh :as sh)
@@ -199,14 +200,17 @@
                      (rm/valid-reviewed-by-trailer-p "Reviewed-By: muse-ember-1.1 (0C/0H/0M)")))
          (dg-ok (and (fx= (dg/effective-limit 16777216 8388608) 8388608)
                      (dg/gateverdict-pass (dg/mem-verdict 4194304 8388608 0))
-                     (dg/gateverdict-pass (dg/complexity-verdict 4 6 1 1 40 55)))))
+                     (dg/gateverdict-pass (dg/complexity-verdict 4 6 1 1 40 55))))
+         (dui-ok (and (dui/surfaceverdict-valid (dui/validate-surface-meta "audit-ui" "Audit" "both" 3 2 nil))
+                      (not (dui/actioncheck-allowed (dui/validate-ui-action "audit-ui" "run" "exec_command" nil "make")))
+                      (dui/actioncheck-allowed (dui/validate-ui-action "audit-ui" "apply" "emit_event" nil "{}")))))
     (and (car c1)
          (eq (ac/actioncard-status (cdr c1)) 'approved)
          (fx= (cl/chunkwindow-total-height-px win) 3200000)
          (fx= (len cmds) 1)
          (eq (car g1) 'complete)
          (equal masked "token=[REDACTED] Bearer [REDACTED]")
-         mr-ok ss-ok pg-ok ev-ok gg-ok sch-ok tr-ok rm-ok dg-ok)))
+         mr-ok ss-ok pg-ok ev-ok gg-ok sch-ok tr-ok rm-ok dg-ok dui-ok)))
 
 ;; Scan RPC output lines tracking state and commands responses via strict JSON parse.
 (def- check-rpc-lines ((lines (list str)) (got-state bool) (got-cmds bool)) -> bool
@@ -260,7 +264,7 @@
         (print (cat "[PASS] rpc-smoke: harness=" harness
                     " model=" raw-prov "/" model
                     " bytes=" (str (len out))
-                    " leaf_plugins=14/14"))
+                    " leaf_plugins=15/15"))
         0)
       (progn
         (print-err (cat "[FAIL] rpc-smoke: rc=" (str rc)
@@ -344,10 +348,10 @@
         (print (cat "[PASS] emit-win-ui: " out-path " target=" target " (" (str (len cs)) " bytes, pure-alien)"))
         0))))
 
-;; Verify all 28 Pure-Alien AGUL Desktop JSONL kernel ops.
+;; Verify all 31 Pure-Alien AGUL Desktop JSONL kernel ops.
 (def- cmd-kernel-smoke () -> i64 !io
   (if (ak/run-kernel-self-check)
-    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=28/28") 0)
+    (progn (print "[PASS] kernel-smoke: engine=agul-desktop-pure-alien ops=31/31") 0)
     (progn (print-err "[FAIL] kernel-smoke failed") 1)))
 
 ;; Run built-in default Repo Maintainer self-dogfooding audit (dry-run by default).
@@ -396,7 +400,7 @@
                 ",\"plugins\":" (str (len plugins))
                 ",\"providers\":" (str (len providers))
                 ",\"localDefault\":" (js/json-quote-str (cat (mr/default-local-provider-id) "/" (mr/default-local-model-id)))
-                ",\"repoMaintainerEnabled\":true,\"kernelOps\":28,\"leafPlugins\":14,\"windowsTarget\":\"alien-touch-windows\""
+                ",\"repoMaintainerEnabled\":true,\"kernelOps\":31,\"leafPlugins\":15,\"windowsTarget\":\"alien-touch-windows\""
                 ",\"kernelOk\":" (if kern-ok "true" "false")
                 ",\"leafOk\":" (if leaf-ok "true" "false") "}"))
     (if (and kern-ok leaf-ok) 0 1)))

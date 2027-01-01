@@ -35,6 +35,7 @@ PLUGINS = [
     "trajectory_review",
     "repo_maintainer",
     "dev_gate",
+    "dynamic_ui",
 ]
 
 AGUL_MODS = [
@@ -449,6 +450,7 @@ def check_runtime_and_budgets() -> dict:
             [str(win_bin), "--smoke-touch"],
             [str(win_bin), "--smoke-schedule", "--workspace", str(ROOT), "--kernel", str(cli)],
             [str(win_bin), "--smoke-history", "--workspace", str(ROOT), "--kernel", str(cli)],
+            [str(win_bin), "--smoke-dynamic-ui", "--workspace", str(ROOT), "--kernel", str(cli)],
             [str(win_bin), "--verify-window", "--workspace", str(ROOT), "--kernel", str(cli)],
         ):
             rcw, _, _, outw = measure_cmd(cmd)

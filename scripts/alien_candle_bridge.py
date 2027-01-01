@@ -56,6 +56,7 @@ def format_tools_system_block(tools: list[dict[str, Any]], prefer_tools: bool) -
         "IMPORTANT: For read, find, grep, edit, and write, ALWAYS pass workspace-RELATIVE paths using forward slashes "
         "(e.g. '.', 'AGENTS.md', 'README.md', 'src/plugins'). NEVER pass an absolute Windows drive path like 'D:\\\\...'. "
         "Before emitting a tool call, write one brief sentence describing what the tool call will inspect or do and why. "
+        "When the user asks for an interactive UI, dashboard, configurator form, or filterable table, emit a valid ```agul-ui``` JSON block or call write on '.alien-harness/ui/<id>.json' following docs/LLM_UI_AUTHORING.md. "
         "Only call tools directly needed for the user's request (never call edit, write, or spawn_subagent unless asked). "
         "As soon as <tool_response> gives you the needed facts, STOP calling tools and write your concise final answer.\n"
         if prefer_tools
@@ -169,12 +170,11 @@ def parse_single_tool_call(
     try:
         obj = json.loads(text)
     except Exception:
-        # Attempt recovery by extracting the outermost JSON object.
+        # Attempt balanced-object recovery (handles extra trailing '}' emitted by small local models).
         lo = text.find("{")
-        hi = text.rfind("}")
-        if lo >= 0 and hi > lo:
+        if lo >= 0:
             try:
-                obj = json.loads(text[lo : hi + 1])
+                obj, _ = json.JSONDecoder().raw_decode(text, lo)
             except Exception:
                 return None
     if not isinstance(obj, dict):
@@ -548,7 +548,7 @@ def make_handler(
 
             max_tokens = max(
                 1,
-                min(int(req.get("max_tokens") or req.get("max_completion_tokens") or 768), 1536),
+                min(int(req.get("max_tokens") or req.get("max_completion_tokens") or 1536), 2560),
             )
             msgs = normalize_messages(req.get("messages", []))
             if not msgs:

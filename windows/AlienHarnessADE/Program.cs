@@ -43,12 +43,15 @@ namespace AlienHarnessADE
         Dictionary<string, object> surf = kernel.SurfaceSpec("alien-touch-windows");
         Dictionary<string, object> devMem = kernel.DevMemVerdict(4194304, 8388608, 0);
         Dictionary<string, object> devCx = kernel.DevComplexityVerdict(4, 6, 1, 1, 40, 55, false);
+        AgulUiSurfaceVerdict uiV = kernel.UiValidateSurface("vitals-dash", "Vitals Dashboard", "both", 4, 2, false);
+        AgulUiActionCheck uiBlocked = kernel.UiFormatEvent("vitals-dash", "run_cmd", "exec_command", false, "make test");
         bool ok = lay.Valid && lay.CenterWidth >= 360
           && sp.Mode == "fork-from-thread" && sp.RpcPrelude == "/fork fork-audit-1700"
           && mv.Verdict == "pass"
           && surf != null && JsonLite.GetBool(surf, "targetValid", false) && JsonLite.GetInt(surf, "paneCount", 0) == 13
           && devMem != null && JsonLite.GetBool(devMem, "pass", false)
-          && devCx != null && JsonLite.GetBool(devCx, "pass", false);
+          && devCx != null && JsonLite.GetBool(devCx, "pass", false)
+          && uiV.Valid && !uiBlocked.Allowed && uiBlocked.Code == "confirmation-required";
         if (!ok)
         {
           Console.Error.WriteLine("[FAIL] smoke-kernel: invariant check failed prelude=" + sp.RpcPrelude);
@@ -316,6 +319,75 @@ namespace AlienHarnessADE
       }
     }
 
+    private static int SmokeDynamicUi(string workspace, string kernelPath)
+    {
+      string tmpWs = Path.Combine(Path.GetTempPath(), "ade_win_dui_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+      string uiDir = Path.Combine(Path.Combine(tmpWs, ".alien-harness"), "ui");
+      Directory.CreateDirectory(uiDir);
+      try
+      {
+        using (AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath))
+        {
+          // 1. Validate fail-closed kernel checks (bad id, unsupported webview, unconfirmed exec, secret masking).
+          AgulUiSurfaceVerdict badId = kernel.UiValidateSurface("../escape", "Bad", "inline", 1, 1, false);
+          bool badKind = kernel.UiValidateKind("webview", "");
+          AgulUiActionCheck denyExec = kernel.UiFormatEvent("demo-1", "run_it", "exec_command", false, "make test");
+          AgulUiActionCheck maskedEv = kernel.UiFormatEvent("demo-1", "send_it", "emit_event", false, "tok=sk-1234567890");
+          if (badId.Valid || badKind || denyExec.Allowed || !maskedEv.Allowed || maskedEv.Envelope.IndexOf("[REDACTED]", StringComparison.Ordinal) < 0)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-dynamic-ui: fail-closed kernel gate failed");
+            return 1;
+          }
+
+          // 2. Inline ```agul-ui``` extraction + parsing.
+          string sampleMsg = "Here is your dashboard:\n```agul-ui\n" + DynamicUiEngine.DemoSurfaceJson() + "\n```\nLet me know what to run.";
+          InlineUiExtraction ext = DynamicUiEngine.ExtractInlineBlocks(sampleMsg);
+          if (ext.UiBlocks.Count != 1 || ext.CleanText.IndexOf("Here is your dashboard", StringComparison.Ordinal) < 0)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-dynamic-ui: inline block extraction failed count=" + ext.UiBlocks.Count);
+            return 1;
+          }
+
+          // 3. Hot-reload workspace .alien-harness/ui/*.json via DynamicUiStore.
+          File.WriteAllText(Path.Combine(uiDir, "repo-control-center.json"), DynamicUiEngine.DemoSurfaceJson(), new System.Text.UTF8Encoding(false));
+          using (DynamicUiStore store = new DynamicUiStore(tmpWs, kernel, null))
+          {
+            if (store.Surfaces.Count != 1 || !store.Surfaces[0].Valid || store.Surfaces[0].Id != "repo-control-center")
+            {
+              Console.Error.WriteLine("[FAIL] win-smoke-dynamic-ui: workspace hot-reload failed count=" + store.Surfaces.Count);
+              return 1;
+            }
+
+            // 4. Native WPF visual tree rendering + live state 2-way event dispatch.
+            DynamicUiSurface surf = store.Surfaces[0];
+            surf.State["target_module"] = "dynamic_ui";
+            surf.State["pit_threshold"] = 9600;
+            string dispatched = "";
+            System.Windows.Controls.Border visual = DynamicUiRenderer.BuildSurfaceVisual(surf, kernel, delegate(string s) { dispatched = s; }, null);
+            if (visual == null)
+            {
+              Console.Error.WriteLine("[FAIL] win-smoke-dynamic-ui: null WPF visual");
+              return 1;
+            }
+            string payload = JsonLite.Stringify(DynamicUiEngine.PublicStateSnapshot(surf.State));
+            DynamicUiRenderer.ExecuteAction(surf, "run_audit", "Send Config", "emit_event", "", "", payload, false, kernel, delegate(string s) { dispatched = s; }, null);
+            if (dispatched.IndexOf("[UI_EVENT surface=\"repo-control-center\" action=\"run_audit\" kind=\"emit_event\"]", StringComparison.Ordinal) < 0 ||
+                dispatched.IndexOf("9600", StringComparison.Ordinal) < 0)
+            {
+              Console.Error.WriteLine("[FAIL] win-smoke-dynamic-ui: bad dispatched event: " + dispatched);
+              return 1;
+            }
+            Console.WriteLine("[PASS] win-smoke-dynamic-ui: kernel_gate=fail-closed inline_extract=1 hot_reload=1 wpf_render=ok event_2way=ok");
+            return 0;
+          }
+        }
+      }
+      finally
+      {
+        try { Directory.Delete(tmpWs, true); } catch { }
+      }
+    }
+
     private static int VerifyWindow(string workspace, string kernelPath, string harnessPath, string snapshotPath, string leftTab, string rightTab)
     {
       string tmpCfg = Path.Combine(Path.GetTempPath(), "ade_win_ui_" + Guid.NewGuid().ToString("N").Substring(0, 6));
@@ -394,6 +466,7 @@ namespace AlienHarnessADE
       if (HasFlag(args, "--smoke-touch")) return SmokeTouch();
       if (HasFlag(args, "--smoke-schedule")) return SmokeSchedule(workspace, kernelPath);
       if (HasFlag(args, "--smoke-history")) return SmokeHistory(workspace, kernelPath);
+      if (HasFlag(args, "--smoke-dynamic-ui")) return SmokeDynamicUi(workspace, kernelPath);
       if (HasFlag(args, "--smoke-rpc")) return SmokeRpc(workspace, kernelPath, harnessPath);
       if (HasFlag(args, "--smoke-multisession")) return SmokeMultiSession(workspace, kernelPath, harnessPath);
       if (HasFlag(args, "--verify-window")) return VerifyWindow(workspace, kernelPath, harnessPath, snapshotPath, leftTab, rightTab);

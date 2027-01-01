@@ -40,6 +40,8 @@ namespace AlienHarnessADE
     private readonly ModelCatalogStore _catalog;
     private readonly AutomationStore _automation;
     private readonly RepoMaintainerStore _maintainer;
+    private readonly DynamicUiStore _dynamicUi;
+    private readonly Dictionary<string, DynamicUiSurface> _inlineSurfaces;
     private readonly AlienHarnessADETouchStore _touchStore;
     private readonly bool _autoConnect;
 
@@ -48,7 +50,7 @@ namespace AlienHarnessADE
     private int _leftWidthPref = 276;
     private int _rightWidthPref = 356;
     private string _leftTab = "Sessions";
-    private string _rightTab = "Tools";
+    private string _rightTab = "Canvas";
     private string _activeMode = "act";
     private string _sessionFilter = "All";
     private bool _showPalette;
@@ -106,6 +108,11 @@ namespace AlienHarnessADE
       _catalog = catalog;
       _automation = automation;
       _maintainer = maintainer;
+      _dynamicUi = new DynamicUiStore(workspace, kernel, delegate(Action a)
+      {
+        Dispatcher.BeginInvoke(a);
+      });
+      _inlineSurfaces = new Dictionary<string, DynamicUiSurface>(StringComparer.Ordinal);
       _touchStore = new AlienHarnessADETouchStore();
       _autoConnect = autoConnect;
       if (!string.IsNullOrEmpty(_catalog.DefaultMode)) _activeMode = _catalog.DefaultMode;
@@ -142,6 +149,7 @@ namespace AlienHarnessADE
       Closed += delegate
       {
         if (_schedTimer != null) _schedTimer.Stop();
+        _dynamicUi.Dispose();
         _pool.Dispose();
         _kernel.Dispose();
       };
@@ -158,13 +166,19 @@ namespace AlienHarnessADE
       {
         HarnessRpcClient c = _pool.TryGet(sid);
         if (c != null) _sessions.SyncMessagesForSession(sid, c.Messages);
+        if (c != null && !c.Busy) _dynamicUi.ReloadWorkspaceDir();
         RefreshLeftPane();
         RefreshTopBadges();
         if (sid == _sessions.SelectedSessionId)
         {
           RefreshChat();
-          if (_rightTab == "RPC" || _rightTab == "Tools") RefreshRightPane();
+          if (_rightTab == "RPC" || _rightTab == "Tools" || _rightTab == "Canvas") RefreshRightPane();
         }
+      };
+      _dynamicUi.Changed += delegate
+      {
+        RefreshTopBadges();
+        if (_rightTab == "Canvas") RefreshRightPane();
       };
       _sessions.Changed += delegate { RefreshLeftPane(); RefreshTopBadges(); };
       _automation.Changed += delegate { RefreshLeftPane(); };
@@ -195,9 +209,11 @@ namespace AlienHarnessADE
       HarnessRpcClient c = ActiveClient;
       ADEChatMsg u = new ADEChatMsg("user", "Inspect src/plugins and verify the Repo Maintainer & dev_gate modules.");
       ADEChatMsg a = new ADEChatMsg("assistant",
-        "I inspected `src/plugins/` using workspace tools. All 14 Pure-Alien leaf plugins (including `repo_maintainer.aln` and `dev_gate.aln`) are present and verified under `--strict-types --caps none`.\n" +
-        "- Multi-session pool: each session owns an independent `harness-rpc.exe` process.\n" +
-        "- Tool-First mode: enabled by default with per-call descriptions and expandable outputs.");
+        "I inspected `src/plugins/` using workspace tools. All 15 Pure-Alien leaf plugins (including `dynamic_ui.aln`, `repo_maintainer.aln`, and `dev_gate.aln`) are verified under `--strict-types --caps none`.\n\n" +
+        "```agul-ui\n" +
+        "{\"version\":1,\"id\":\"quick-vitals-card\",\"title\":\"Quick Vitals & Action Card\",\"subtitle\":\"Inline AGUL Dynamic UI inside chat\",\"slot\":\"inline\",\"components\":[{\"kind\":\"kpi_row\",\"items\":[{\"label\":\"Vitals\",\"value\":\"10.00/10\",\"delta\":\"PASS\",\"tone\":\"success\"},{\"label\":\"Plugins\",\"value\":\"15/15\",\"delta\":\"PIT>=90%\",\"tone\":\"info\"}]},{\"kind\":\"action_bar\",\"actions\":[{\"id\":\"verify_now\",\"label\":\"Run /verify\",\"actionKind\":\"slash_cmd\",\"slashCmd\":\"/verify\",\"style\":\"primary\"},{\"id\":\"audit_now\",\"label\":\"Send Audit Event\",\"actionKind\":\"emit_event\",\"style\":\"success\"}]}]}\n" +
+        "```");
+      _dynamicUi.LoadDemoSurface();
       a.Reasoning = "Preferring find + read tool calls over guessing from memory.";
       a.ModelLabel = _catalog.Active.Provider + "/" + _catalog.Active.Model;
       a.TurnCachePct = 88;
@@ -475,6 +491,7 @@ namespace AlienHarnessADE
       string[][] items = new string[][] {
         new string[] { "New Isolated Session (Ctrl+N)", "new_session" },
         new string[] { "Fork Current Thread (New Session)", "fork_session" },
+        new string[] { "Open Dynamic UI Canvas (LLM Surfaces)", "canvas_tab" },
         new string[] { "Reload Local IDE Session History", "reload_history" },
         new string[] { "Open Tools Inspector & Call Timeline", "tools_tab" },
         new string[] { "Run Repo Maintainer Dry-Run Self-Audit", "maint_audit" },
@@ -493,6 +510,7 @@ namespace AlienHarnessADE
           TogglePalette();
           if (act == "new_session") StartNewSession();
           else if (act == "fork_session") ForkActiveSession();
+          else if (act == "canvas_tab") { _showRight = true; _rightTab = "Canvas"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }
           else if (act == "reload_history") { _sessions.ImportExternalSessions(_workspace, 25); RefreshAll(); }
           else if (act == "tools_tab") { _showRight = true; _rightTab = "Tools"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }
           else if (act == "maint_audit") { _showRight = true; _rightTab = "Maintainer"; _maintainer.RunDryRunSelfAudit(); RefreshAll(); }
@@ -655,8 +673,9 @@ namespace AlienHarnessADE
       HarnessRpcClient c = ActiveClient;
       bool candleLive = ModelCatalogStore.IsLoopbackPortListening("127.0.0.1", 18461);
       int busyCnt = _pool.BusyCount;
-      _statusBadge.Text = (_kernel.IsPureAlienActive ? "AGUL 28 ops" : "AGUL Fallback") +
+      _statusBadge.Text = (_kernel.IsPureAlienActive ? "AGUL 31 ops" : "AGUL Fallback") +
         " | Sessions: " + _sessions.Sessions.Count + (busyCnt > 0 ? (" (" + busyCnt + " busy)") : "") +
+        " | UI: " + _dynamicUi.Surfaces.Count +
         " | RPC: " + (c.Connected ? "Live" : "Standby") +
         " | Candle: " + (candleLive ? "Online" : "Idle");
       if (LastLayout != null)
@@ -939,7 +958,43 @@ namespace AlienHarnessADE
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
-          body.Children.Add(MkSelectableText(m.Content, FgPrimary, 13, null, FontStyles.Normal));
+          if (m.Role == "assistant")
+          {
+            InlineUiExtraction ext = DynamicUiEngine.ExtractInlineBlocks(m.Content);
+            if (!string.IsNullOrEmpty(ext.CleanText))
+            {
+              body.Children.Add(MkSelectableText(ext.CleanText, FgPrimary, 13, null, FontStyles.Normal));
+            }
+            for (int u = 0; u < ext.UiBlocks.Count; u++)
+            {
+              string blk = ext.UiBlocks[u];
+              string cacheKey = c.ClientKey + ":" + i + ":" + u;
+              DynamicUiSurface existingSurf;
+              DynamicUiSurface surf;
+              if (_inlineSurfaces.TryGetValue(cacheKey, out existingSurf) && existingSurf.RawJson == blk)
+              {
+                surf = existingSurf;
+              }
+              else
+              {
+                Dictionary<string, object> prevSt = existingSurf != null ? existingSurf.State : null;
+                surf = DynamicUiEngine.ParseAndValidateSurface(blk, "inline:" + cacheKey, _kernel, prevSt);
+                _inlineSurfaces[cacheKey] = surf;
+                if (surf.Valid && (surf.Slot == "right-dock" || surf.Slot == "both"))
+                {
+                  _dynamicUi.UpsertFromJson(blk, "inline:" + cacheKey, false);
+                }
+              }
+              body.Children.Add(DynamicUiRenderer.BuildSurfaceVisual(
+                surf, _kernel,
+                delegate(string outbound) { ActiveClient.SendPrompt(outbound); },
+                delegate { RefreshChat(); }));
+            }
+          }
+          else
+          {
+            body.Children.Add(MkSelectableText(m.Content, FgPrimary, 13, null, FontStyles.Normal));
+          }
         }
         Border bubble = new Border
         {
@@ -1047,15 +1102,74 @@ namespace AlienHarnessADE
     private void RefreshRightPane()
     {
       _rightTabsBar.Children.Clear();
-      string[] rNames = new string[] { "Tools", "Maintainer", "AlienTouch", "Diff", "RPC" };
+      string[] rNames = new string[] { "Canvas", "Tools", "Maintainer", "AlienTouch", "Diff", "RPC" };
       for (int i = 0; i < rNames.Length; i++)
       {
         string tabName = rNames[i];
-        _rightTabsBar.Children.Add(MkBtn(tabName, _rightTab == tabName ? BgAccent : BgCard, delegate { _rightTab = tabName; RefreshRightPane(); }));
+        string label = (tabName == "Canvas" && _dynamicUi.Surfaces.Count > 0)
+          ? ("Canvas (" + _dynamicUi.Surfaces.Count + ")")
+          : tabName;
+        _rightTabsBar.Children.Add(MkBtn(label, _rightTab == tabName ? BgAccent : BgCard, delegate { _rightTab = tabName; RefreshRightPane(); }));
       }
       _rightContent.Children.Clear();
 
-      if (_rightTab == "Tools")
+      if (_rightTab == "Canvas")
+      {
+        StackPanel intro = new StackPanel();
+        intro.Children.Add(new TextBlock { Text = "AGUL Dynamic UI Canvas (Zero-Rebuild)", FontSize = 12, FontWeight = FontWeights.Bold, Foreground = FgPrimary });
+        intro.Children.Add(new TextBlock
+        {
+          Text = "LLM can render deep interactive native WPF UIs via ```agul-ui``` blocks in chat or by writing .alien-harness/ui/<id>.json (see docs/LLM_UI_AUTHORING.md).",
+          FontSize = 10, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 6)
+        });
+        WrapPanel bar = new WrapPanel();
+        bar.Children.Add(MkBtn("Load Demo UI", BgAccent, delegate { _dynamicUi.LoadDemoSurface(); RefreshRightPane(); }));
+        bar.Children.Add(MkBtn("Reload UI Dir", BgCard, delegate { _dynamicUi.ReloadWorkspaceDir(); RefreshRightPane(); }));
+        bar.Children.Add(MkBtn("Ask LLM for UI", BgGreen, delegate
+        {
+          _promptBox.Text = "Create an interactive AGUL UI panel (read docs/LLM_UI_AUTHORING.md) with KPIs, a filterable table of src/plugins/*.aln, a config form, and action buttons.";
+          _promptBox.Focus();
+          _promptBox.CaretIndex = _promptBox.Text.Length;
+        }));
+        intro.Children.Add(bar);
+        _rightContent.Children.Add(MkCard(intro, BorderBrushSubtle));
+
+        if (_dynamicUi.Surfaces.Count == 0)
+        {
+          _rightContent.Children.Add(new TextBlock
+          {
+            Text = "No active dynamic surfaces yet. Click 'Load Demo UI' to preview all 11 interactive widgets, or ask Muse Ember 1.1 to build a custom UI!",
+            FontSize = 11, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 4, 4, 4)
+          });
+        }
+        else
+        {
+          for (int i = 0; i < _dynamicUi.Surfaces.Count; i++)
+          {
+            DynamicUiSurface ds = _dynamicUi.Surfaces[i];
+            string capId = ds.Id;
+            StackPanel wrap = new StackPanel();
+            DockPanel rmBar = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
+            Button rmBtn = MkBtn("Close Panel", BgCard, delegate { _dynamicUi.RemoveSurface(capId); RefreshRightPane(); });
+            rmBtn.Padding = new Thickness(6, 1, 6, 1);
+            rmBtn.FontSize = 9;
+            DockPanel.SetDock(rmBtn, Dock.Right);
+            rmBar.Children.Add(rmBtn);
+            rmBar.Children.Add(new TextBlock
+            {
+              Text = "id=" + ds.Id + " | slot=" + ds.Slot + " | " + ds.ValidationCode,
+              FontSize = 9, Foreground = FgMuted, VerticalAlignment = VerticalAlignment.Center
+            });
+            wrap.Children.Add(rmBar);
+            wrap.Children.Add(DynamicUiRenderer.BuildSurfaceVisual(
+              ds, _kernel,
+              delegate(string outbound) { ActiveClient.SendPrompt(outbound); },
+              delegate { RefreshRightPane(); }));
+            _rightContent.Children.Add(wrap);
+          }
+        }
+      }
+      else if (_rightTab == "Tools")
       {
         HarnessRpcClient c = ActiveClient;
         StackPanel pol = new StackPanel();
