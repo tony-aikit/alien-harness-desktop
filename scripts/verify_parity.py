@@ -448,6 +448,7 @@ def check_runtime_and_budgets() -> dict:
             [str(win_bin), "--smoke-kernel", "--workspace", str(ROOT), "--kernel", str(cli)],
             [str(win_bin), "--smoke-touch"],
             [str(win_bin), "--smoke-schedule", "--workspace", str(ROOT), "--kernel", str(cli)],
+            [str(win_bin), "--smoke-history", "--workspace", str(ROOT), "--kernel", str(cli)],
             [str(win_bin), "--verify-window", "--workspace", str(ROOT), "--kernel", str(cli)],
         ):
             rcw, _, _, outw = measure_cmd(cmd)

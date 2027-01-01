@@ -38,6 +38,7 @@ $Sources = @(
   (Join-Path $SrcDir "JsonLite.cs"),
   (Join-Path $SrcDir "AgulDesktopKernel.cs"),
   (Join-Path $SrcDir "HarnessRpcClient.cs"),
+  (Join-Path $SrcDir "SessionImporter.cs"),
   (Join-Path $SrcDir "Stores.cs"),
   (Join-Path $SrcDir "Generated\AlienHarnessADETouchGenerated.cs"),
   (Join-Path $SrcDir "MainWindow.cs"),
@@ -72,6 +73,8 @@ if (-not $SkipSmoke) {
   & $OutExe --smoke-touch
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   & $OutExe --smoke-schedule --workspace $RepoRoot --kernel $CliBin
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  & $OutExe --smoke-history --workspace $RepoRoot --kernel $CliBin
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   $EffHarness = if ($HarnessBin -ne "") { $HarnessBin } elseif ($env:HARNESS_BIN) { $env:HARNESS_BIN } else { "" }

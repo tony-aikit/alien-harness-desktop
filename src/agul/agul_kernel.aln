@@ -362,9 +362,18 @@
                 (cat "{\"id\":" (js/json-quote-str id)
                      ",\"ok\":false,\"error\":" (js/json-quote-str (cat "unknown op: " op)) "}"))))))))
 
+  ;; Strip optional UTF-8 BOM (0xEF 0xBB 0xBF) emitted by Windows UTF-8 pipes.
+  (def- strip-utf8-bom ((line str)) -> str
+    (if (and (fx>= (len line) 3)
+             (fx= (byte line 0) 239)
+             (fx= (byte line 1) 187)
+             (fx= (byte line 2) 191))
+      (sub line 3 (len line))
+      line))
+
   ;; Process one JSONL request line and return one JSONL response line.
   (def handle-kernel-line ((line str)) -> str
-    (let ((parsed (js/parse line)))
+    (let ((parsed (js/parse (strip-utf8-bom line))))
       (if (not (car parsed))
         "{\"id\":\"\",\"ok\":false,\"error\":\"parse_error\"}"
         (let ((v (cdr parsed)))

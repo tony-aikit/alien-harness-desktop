@@ -26,6 +26,7 @@ namespace AlienHarnessADE
     private static readonly SolidColorBrush BgAccent = MkBrush(0x0A, 0x84, 0xFF);
     private static readonly SolidColorBrush BgGreen = MkBrush(0x1F, 0x8B, 0x4C);
     private static readonly SolidColorBrush BgAmber = MkBrush(0xB4, 0x69, 0x0E);
+    private static readonly SolidColorBrush BgPurple = MkBrush(0x6D, 0x4A, 0xFF);
     private static readonly SolidColorBrush BgRed = MkBrush(0xC0, 0x39, 0x2B);
     private static readonly SolidColorBrush FgPrimary = MkBrush(0xF3, 0xF5, 0xF8);
     private static readonly SolidColorBrush FgMuted = MkBrush(0x9A, 0xA4, 0xB2);
@@ -48,7 +49,8 @@ namespace AlienHarnessADE
     private int _rightWidthPref = 356;
     private string _leftTab = "Sessions";
     private string _rightTab = "Tools";
-    private string _activeMode = "plan";
+    private string _activeMode = "act";
+    private string _sessionFilter = "All";
     private bool _showPalette;
 
     private ColumnDefinition _colLeft;
@@ -86,6 +88,7 @@ namespace AlienHarnessADE
       {
         ADESessionItem cur = _sessions.Current;
         if (cur == null) cur = _sessions.CreateNewSession("Main Workspace Thread", _workspace, _catalog.Active.Label, "", "current-thread");
+        _sessions.EnsureMessagesLoaded(cur, _kernel, 80);
         return _pool.GetOrCreate(cur, _catalog.Active, _activeMode, _autoConnect);
       }
     }
@@ -105,6 +108,7 @@ namespace AlienHarnessADE
       _maintainer = maintainer;
       _touchStore = new AlienHarnessADETouchStore();
       _autoConnect = autoConnect;
+      if (!string.IsNullOrEmpty(_catalog.DefaultMode)) _activeMode = _catalog.DefaultMode;
 
       Title = AgulSurfaceCatalog.AppTitle + " (Windows AGUL | Multi-Session | " + AgulSurfaceCatalog.AppTarget + ")";
       Width = 1400;
@@ -117,8 +121,19 @@ namespace AlienHarnessADE
 
       WireStores();
       BuildChrome();
-      if (demoChat) SeedDemoConversation();
-      else { HarnessRpcClient initClient = ActiveClient; if (initClient != null) _sessions.SyncMessagesForSession(initClient.ClientKey, initClient.Messages); }
+      if (demoChat)
+      {
+        SeedDemoConversation();
+      }
+      else
+      {
+        _sessions.ImportExternalSessions(_workspace, 25);
+        HarnessRpcClient initClient = ActiveClient;
+        if (initClient != null && initClient.Messages.Count > 0)
+        {
+          _sessions.SyncMessagesForSession(initClient.ClientKey, initClient.Messages);
+        }
+      }
       ApplyAgulLayout(1400);
       RefreshAll();
 
@@ -286,7 +301,7 @@ namespace AlienHarnessADE
       _modelBtn.Margin = new Thickness(0, 0, 6, 0);
       leftGroup.Children.Add(_modelBtn);
 
-      _modeBtn = MkBtn("mode: " + _activeMode + " v", BgCard, delegate { ShowModeMenu(); });
+      _modeBtn = MkBtn("mode: " + _activeMode + " v", ModeBrush(_activeMode), delegate { ShowModeMenu(); });
       _modeBtn.Margin = new Thickness(0, 0, 6, 0);
       leftGroup.Children.Add(_modeBtn);
 
@@ -460,6 +475,7 @@ namespace AlienHarnessADE
       string[][] items = new string[][] {
         new string[] { "New Isolated Session (Ctrl+N)", "new_session" },
         new string[] { "Fork Current Thread (New Session)", "fork_session" },
+        new string[] { "Reload Local IDE Session History", "reload_history" },
         new string[] { "Open Tools Inspector & Call Timeline", "tools_tab" },
         new string[] { "Run Repo Maintainer Dry-Run Self-Audit", "maint_audit" },
         new string[] { "Open AlienTouch Generated WPF Canvas", "touch_ui" },
@@ -477,6 +493,7 @@ namespace AlienHarnessADE
           TogglePalette();
           if (act == "new_session") StartNewSession();
           else if (act == "fork_session") ForkActiveSession();
+          else if (act == "reload_history") { _sessions.ImportExternalSessions(_workspace, 25); RefreshAll(); }
           else if (act == "tools_tab") { _showRight = true; _rightTab = "Tools"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }
           else if (act == "maint_audit") { _showRight = true; _rightTab = "Maintainer"; _maintainer.RunDryRunSelfAudit(); RefreshAll(); }
           else if (act == "touch_ui") { _showRight = true; _rightTab = "AlienTouch"; ApplyAgulLayout((int)ActualWidth); RefreshRightPane(); }
@@ -550,7 +567,7 @@ namespace AlienHarnessADE
     private void ShowModeMenu()
     {
       ContextMenu menu = new ContextMenu();
-      string[] modes = new string[] { "plan", "act", "architect", "review" };
+      string[] modes = new string[] { "act", "plan", "architect", "review" };
       for (int i = 0; i < modes.Length; i++)
       {
         string m = modes[i];
@@ -561,6 +578,7 @@ namespace AlienHarnessADE
           HarnessRpcClient c = ActiveClient;
           c.ActiveMode = m;
           _modeBtn.Content = "mode: " + m + " v";
+          _modeBtn.Background = ModeBrush(m);
           if (_autoConnect) c.Connect(_harnessPath, null);
           RefreshTopBadges();
         };
@@ -568,6 +586,37 @@ namespace AlienHarnessADE
       }
       menu.PlacementTarget = _modeBtn;
       menu.IsOpen = true;
+    }
+
+    private void OpenSessionById(string sessionId)
+    {
+      _sessions.SelectSession(sessionId);
+      ADESessionItem picked = _sessions.Current;
+      if (picked != null)
+      {
+        _sessions.EnsureMessagesLoaded(picked, _kernel, 80);
+        HarnessRpcClient cl = _pool.GetOrCreate(picked, _catalog.Active, _activeMode, _autoConnect);
+        if (picked.Messages.Count > 0 && cl.Messages.Count == 0)
+        {
+          cl.LoadPriorMessages(picked.Messages);
+        }
+      }
+      RefreshAll();
+    }
+
+    private static Brush ModeBrush(string mode)
+    {
+      if (mode == "act") return BgAccent;
+      if (mode == "architect") return BgAmber;
+      return BgCard;
+    }
+
+    private static Brush SourceBrush(string source)
+    {
+      if (source == "ade") return BgAccent;
+      if (source == "antigravity") return BgPurple;
+      if (source == "codex") return BgGreen;
+      return BgAmber;
     }
 
     private void SendCurrentPrompt()
@@ -632,26 +681,63 @@ namespace AlienHarnessADE
 
       if (_leftTab == "Sessions")
       {
+        int cntAde = 0, cntAgy = 0, cntCodex = 0, cntOther = 0;
+        for (int i = 0; i < _sessions.Sessions.Count; i++)
+        {
+          string bk = SessionImporter.FilterBucket(_sessions.Sessions[i].Source);
+          if (bk == "ADE") cntAde++;
+          else if (bk == "AGY") cntAgy++;
+          else if (bk == "Codex") cntCodex++;
+          else cntOther++;
+        }
+
         _leftContent.Children.Add(new TextBlock
         {
-          Text = "Multi-Session Pool (" + _pool.ActiveCount + " live RPC / " + _sessions.Sessions.Count + " saved)",
+          Text = "Sessions (" + _pool.ActiveCount + " live RPC | " + _sessions.Sessions.Count + " threads)",
           Foreground = FgMuted, FontSize = 10, Margin = new Thickness(2, 0, 2, 6)
         });
-        WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-        actions.Children.Add(MkBtn("+ New Session", BgAccent, delegate { StartNewSession(); }));
-        actions.Children.Add(MkBtn("Fork Thread", BgCard, delegate { ForkActiveSession(); }));
+        WrapPanel actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        actions.Children.Add(MkBtn("+ New", BgAccent, delegate { StartNewSession(); }));
+        actions.Children.Add(MkBtn("Fork", BgCard, delegate { ForkActiveSession(); }));
+        actions.Children.Add(MkBtn("Reload History", BgCard, delegate { _sessions.ImportExternalSessions(_workspace, 25); RefreshAll(); }));
         _leftContent.Children.Add(actions);
+
+        WrapPanel filterRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        string[][] filters = new string[][] {
+          new string[] { "All", "All (" + _sessions.Sessions.Count + ")" },
+          new string[] { "ADE", "ADE (" + cntAde + ")" },
+          new string[] { "AGY", "AGY (" + cntAgy + ")" },
+          new string[] { "Codex", "Codex (" + cntCodex + ")" }
+        };
+        for (int i = 0; i < filters.Length; i++)
+        {
+          string fk = filters[i][0];
+          string fl = filters[i][1];
+          Button fb = MkBtn(fl, _sessionFilter == fk ? BgAccent : BgCard, delegate { _sessionFilter = fk; RefreshLeftPane(); });
+          fb.Padding = new Thickness(6, 2, 6, 2);
+          fb.FontSize = 10;
+          filterRow.Children.Add(fb);
+        }
+        if (cntOther > 0)
+        {
+          Button ob = MkBtn("Other (" + cntOther + ")", _sessionFilter == "Other" ? BgAccent : BgCard, delegate { _sessionFilter = "Other"; RefreshLeftPane(); });
+          ob.Padding = new Thickness(6, 2, 6, 2);
+          ob.FontSize = 10;
+          filterRow.Children.Add(ob);
+        }
+        _leftContent.Children.Add(filterRow);
 
         for (int i = 0; i < _sessions.Sessions.Count; i++)
         {
           ADESessionItem s = _sessions.Sessions[i];
+          if (_sessionFilter != "All" && SessionImporter.FilterBucket(s.Source) != _sessionFilter) continue;
           bool active = s.Id == _sessions.SelectedSessionId;
           HarnessRpcClient sc = _pool.TryGet(s.Id);
           string stateLabel = (sc != null && sc.Busy) ? "BUSY" : ((sc != null && sc.Connected) ? "LIVE" : "IDLE");
           Brush stateBrush = (sc != null && sc.Busy) ? BgAmber : ((sc != null && sc.Connected) ? BgGreen : BgCard);
 
           DockPanel header = new DockPanel();
-          if (_sessions.Sessions.Count > 1)
+          if (s.Source == "ade" && _sessions.Sessions.Count > 1)
           {
             string delId = s.Id;
             Button closeBtn = MkBtn("x", BgCard, delegate { _pool.Close(delId); _sessions.DeleteSession(delId); RefreshAll(); });
@@ -668,24 +754,29 @@ namespace AlienHarnessADE
           };
           DockPanel.SetDock(stPill, Dock.Right);
           header.Children.Add(stPill);
+
+          Border srcPill = new Border
+          {
+            Background = SourceBrush(s.Source), CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 1, 5, 1),
+            Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = SessionImporter.SourceBadge(s.Source), FontSize = 9, FontWeight = FontWeights.Bold, Foreground = FgPrimary }
+          };
+          DockPanel.SetDock(srcPill, Dock.Right);
+          header.Children.Add(srcPill);
+
           header.Children.Add(new TextBlock { Text = s.Title, FontWeight = FontWeights.SemiBold, Foreground = FgPrimary, FontSize = 12, TextWrapping = TextWrapping.Wrap });
 
           StackPanel card = new StackPanel();
           card.Children.Add(header);
           int tCount = sc != null ? sc.TotalToolCallCount() : 0;
-          string meta = s.Id + " | " + s.MessageCount + " msgs | " + tCount + " tools";
+          string meta = s.Id + " | " + s.MessageCount + " msgs";
+          if (tCount > 0) meta += " | " + tCount + " tools";
           if (!string.IsNullOrEmpty(s.ParentSessionId)) meta += " | forked from " + s.ParentSessionId;
           card.Children.Add(new TextBlock { Text = meta, Foreground = FgMuted, FontSize = 10, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
 
           Border bd = MkCard(card, active ? BgAccent : BorderBrushSubtle);
           string capturedId = s.Id;
-          bd.MouseLeftButtonUp += delegate
-          {
-            _sessions.SelectSession(capturedId);
-            ADESessionItem picked = _sessions.Current;
-            if (picked != null) _pool.GetOrCreate(picked, _catalog.Active, _activeMode, _autoConnect);
-            RefreshAll();
-          };
+          bd.MouseLeftButtonUp += delegate { OpenSessionById(capturedId); };
           _leftContent.Children.Add(bd);
         }
       }
@@ -784,6 +875,33 @@ namespace AlienHarnessADE
     {
       HarnessRpcClient c = ActiveClient;
       _chatStack.Children.Clear();
+      if (c.Messages.Count == 0)
+      {
+        StackPanel emptySp = new StackPanel();
+        emptySp.Children.Add(new TextBlock
+        {
+          Text = "Ready in mode: " + _activeMode.ToUpperInvariant() + " (" + _catalog.Active.Label + ")",
+          FontSize = 14, FontWeight = FontWeights.Bold, Foreground = FgPrimary, Margin = new Thickness(0, 0, 0, 4)
+        });
+        emptySp.Children.Add(new TextBlock
+        {
+          Text = "Write & bash tools are enabled by default in Act mode. Send a prompt below, or click any saved/imported session (ADE / AGY / Codex) to load its full message history.",
+          FontSize = 12, Foreground = FgMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
+        });
+        WrapPanel quickHist = new WrapPanel();
+        int shown = 0;
+        for (int i = 0; i < _sessions.Sessions.Count && shown < 4; i++)
+        {
+          ADESessionItem cand = _sessions.Sessions[i];
+          if (cand.Id == _sessions.SelectedSessionId || cand.MessageCount <= 0) continue;
+          string cid = cand.Id;
+          string lbl = "[" + SessionImporter.SourceBadge(cand.Source) + "] " + (cand.Title.Length > 34 ? cand.Title.Substring(0, 31) + "..." : cand.Title);
+          quickHist.Children.Add(MkBtn(lbl, SourceBrush(cand.Source), delegate { OpenSessionById(cid); }));
+          shown++;
+        }
+        if (shown > 0) emptySp.Children.Add(quickHist);
+        _chatStack.Children.Add(MkCard(emptySp, BorderBrushSubtle));
+      }
       for (int i = 0; i < c.Messages.Count; i++)
       {
         ADEChatMsg m = c.Messages[i];

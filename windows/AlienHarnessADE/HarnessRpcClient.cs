@@ -93,6 +93,7 @@ namespace AlienHarnessADE
     public bool LiveLlmEnabled;
     public bool Busy;
     public bool PreferToolCalls;
+    public bool NeedsHistoryHydration;
     public string SessionId;
     public string WorkspacePath;
     public string Provider;
@@ -126,7 +127,7 @@ namespace AlienHarnessADE
       ApiBase = "http://127.0.0.1:18461/v1";
       ApiDialect = "openai";
       ApiKeyEnv = "ALIEN_CANDLE_API_KEY";
-      ActiveMode = "plan";
+      ActiveMode = "act";
       LastError = "";
       Messages = new List<ADEChatMsg>();
       RpcLog = new List<string>();
@@ -258,6 +259,7 @@ namespace AlienHarnessADE
       LiveLlmEnabled = plan.LiveLlmEnabled;
       try
       {
+        try { Console.InputEncoding = new UTF8Encoding(false); } catch { }
         ProcessStartInfo psi = new ProcessStartInfo();
         psi.FileName = harnessPath;
         psi.Arguments = JoinArgs(plan.Args);
@@ -367,6 +369,40 @@ namespace AlienHarnessADE
       }
     }
 
+    public void LoadPriorMessages(List<ADEChatMsg> prior)
+    {
+      if (prior == null || prior.Count == 0 || Messages.Count > 0) return;
+      for (int i = 0; i < prior.Count; i++) Messages.Add(prior[i]);
+      NeedsHistoryHydration = true;
+      LogLine("[history:" + ClientKey + "] loaded " + Messages.Count + " message(s) into thread");
+    }
+
+    private string BuildHistoryHydrationPrefix()
+    {
+      int priorCount = Messages.Count - 1; // exclude just-appended user turn
+      if (priorCount <= 0) return "";
+      int start = Math.Max(0, priorCount - 8);
+      StringBuilder sb = new StringBuilder();
+      sb.Append("<prior_conversation_history>\n");
+      int budget = 2200;
+      for (int i = start; i < priorCount; i++)
+      {
+        ADEChatMsg m = Messages[i];
+        string txt = (m.Content ?? "").Replace('\r', ' ').Trim();
+        if (string.IsNullOrEmpty(txt) && m.ToolCalls.Count > 0)
+        {
+          txt = "[tool calls: " + m.ToolCalls.Count + "]";
+        }
+        if (string.IsNullOrEmpty(txt)) continue;
+        if (txt.Length > 300) txt = txt.Substring(0, 300) + "...";
+        string entry = "[" + m.Role + "]: " + txt + "\n";
+        if (sb.Length + entry.Length > budget) break;
+        sb.Append(entry);
+      }
+      sb.Append("</prior_conversation_history>\n\n");
+      return sb.ToString();
+    }
+
     public void SendPrompt(string text)
     {
       string trimmed = (text ?? "").Trim();
@@ -388,9 +424,15 @@ namespace AlienHarnessADE
         else
         {
           string wireMsg = route.Message;
+          if (NeedsHistoryHydration && route.Action != "send-local-slash" && !trimmed.StartsWith("/"))
+          {
+            string histPrefix = BuildHistoryHydrationPrefix();
+            if (!string.IsNullOrEmpty(histPrefix)) wireMsg = histPrefix + wireMsg;
+            NeedsHistoryHydration = false;
+          }
           if (PreferToolCalls && route.Action != "send-local-slash" && !trimmed.StartsWith("/"))
           {
-            wireMsg = "[Tool-First] Prefer calling workspace tools (read, grep, find, bash) to verify real files instead of only chatting, and briefly describe each tool call before running it. Once tool results answer the request, stop calling tools and give your final answer.\n\n" + wireMsg;
+            wireMsg = "[Tool-First] Prefer calling workspace tools (read, grep, find, bash) to verify real files instead of only chatting, and briefly describe each tool call before running it. Always pass workspace-relative paths (e.g. '.', 'AGENTS.md', 'src/plugins'), never absolute Windows drive paths. Once tool results answer the request, stop calling tools and give your final answer.\n\n" + wireMsg;
           }
           Dictionary<string, object> ex = new Dictionary<string, object>();
           ex["message"] = wireMsg;
@@ -755,7 +797,14 @@ namespace AlienHarnessADE
     public HarnessRpcClient GetOrCreate(ADESessionItem sess, ADEProviderPreset preset, string mode, bool autoConnect)
     {
       HarnessRpcClient existing;
-      if (_clients.TryGetValue(sess.Id, out existing)) return existing;
+      if (_clients.TryGetValue(sess.Id, out existing))
+      {
+        if (existing.Messages.Count == 0 && sess.Messages.Count > 0)
+        {
+          existing.LoadPriorMessages(sess.Messages);
+        }
+        return existing;
+      }
 
       HarnessRpcClient c = new HarnessRpcClient(_workspace, _kernel, _dispatchUi);
       c.ClientKey = sess.Id;
@@ -764,9 +813,9 @@ namespace AlienHarnessADE
       c.ApiBase = preset.ApiBase;
       c.ApiDialect = preset.ApiDialect;
       c.ApiKeyEnv = preset.ApiKeyEnv;
-      c.ActiveMode = mode;
+      c.ActiveMode = string.IsNullOrEmpty(mode) ? "act" : mode;
       c.PreferToolCalls = PreferToolCalls;
-      for (int i = 0; i < sess.Messages.Count; i++) c.Messages.Add(sess.Messages[i]);
+      if (sess.Messages.Count > 0) c.LoadPriorMessages(sess.Messages);
 
       string sid = sess.Id;
       c.StateChanged += delegate

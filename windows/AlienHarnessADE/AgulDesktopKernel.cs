@@ -150,6 +150,7 @@ namespace AlienHarnessADE
       ShutdownLocked();
       try
       {
+        try { Console.InputEncoding = new UTF8Encoding(false); } catch { }
         ProcessStartInfo psi = new ProcessStartInfo();
         psi.FileName = _binaryPath;
         psi.Arguments = "--serve-kernel";

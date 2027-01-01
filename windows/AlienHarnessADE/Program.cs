@@ -196,8 +196,8 @@ namespace AlienHarnessADE
           SessionStore sessions = new SessionStore(workspace, catalog.Active.Label, tmpCfg);
           ADESessionItem s1 = sessions.Current;
           ADESessionItem s2 = sessions.CreateNewSession("Parallel Session B", workspace, catalog.Active.Label, "", "new-session");
-          HarnessRpcClient c1 = pool.GetOrCreate(s1, catalog.Active, "plan", true);
-          HarnessRpcClient c2 = pool.GetOrCreate(s2, catalog.Active, "plan", true);
+          HarnessRpcClient c1 = pool.GetOrCreate(s1, catalog.Active, catalog.DefaultMode, true);
+          HarnessRpcClient c2 = pool.GetOrCreate(s2, catalog.Active, catalog.DefaultMode, true);
           int waited = 0;
           while (waited < 5000 && (c1.SessionId == "disconnected" || c2.SessionId == "disconnected"))
           {
@@ -205,11 +205,12 @@ namespace AlienHarnessADE
             waited += 50;
           }
           bool ok = pool.ActiveCount == 2 && c1.Connected && c2.Connected &&
+                    c1.ActiveMode == "act" && c2.ActiveMode == "act" &&
                     c1.SessionId != "disconnected" && c2.SessionId != "disconnected" &&
                     c1.SessionId != c2.SessionId;
           if (!ok)
           {
-            Console.Error.WriteLine("[FAIL] win-smoke-multisession: s1=" + c1.SessionId + " s2=" + c2.SessionId);
+            Console.Error.WriteLine("[FAIL] win-smoke-multisession: s1=" + c1.SessionId + " (" + c1.ActiveMode + ") s2=" + c2.SessionId);
             return 1;
           }
           // Verify tool description helper & persistence round-trip.
@@ -221,7 +222,91 @@ namespace AlienHarnessADE
             Console.Error.WriteLine("[FAIL] win-smoke-multisession: bad tool desc: " + desc);
             return 1;
           }
-          Console.WriteLine("[PASS] win-smoke-multisession: pool=2 live distinct sessions (" + c1.SessionId + " != " + c2.SessionId + "), tool_desc=\"" + desc + "\"");
+          Console.WriteLine("[PASS] win-smoke-multisession: pool=2 live distinct sessions (" + c1.SessionId + " != " + c2.SessionId + "), mode=" + c1.ActiveMode + ", tool_desc=\"" + desc + "\"");
+          return 0;
+        }
+      }
+      finally
+      {
+        try { Directory.Delete(tmpCfg, true); } catch { }
+      }
+    }
+
+    private static int SmokeHistory(string workspace, string kernelPath)
+    {
+      string tmpCfg = Path.Combine(Path.GetTempPath(), "ade_win_hist_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+      Directory.CreateDirectory(tmpCfg);
+      try
+      {
+        using (AgulDesktopKernel kernel = new AgulDesktopKernel(workspace, kernelPath))
+        {
+          // 1. Default mode must be "act" and AGUL plan_connect must grant --allow-write.
+          ModelCatalogStore catalog = new ModelCatalogStore(workspace);
+          AgulConnectPlan actPlan = kernel.PlanConnect(
+            catalog.Active.Provider, catalog.Active.Model, catalog.Active.ApiBase,
+            catalog.Active.ApiDialect, catalog.Active.ApiKeyEnv, true,
+            catalog.DefaultMode, workspace, true, "auto", false, "", true);
+          bool hasWrite = actPlan.Writable && actPlan.Args.IndexOf("--allow-write") >= 0;
+          if (catalog.DefaultMode != "act" || !hasWrite)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-history: expected default mode=act with --allow-write, got " + catalog.DefaultMode);
+            return 1;
+          }
+
+          // 2. Durable ADE transcript save, empty-overwrite guard, and fresh-store reload.
+          SessionStore s1 = new SessionStore(workspace, catalog.Active.Label, tmpCfg);
+          string sid = s1.Current.Id;
+          List<ADEChatMsg> seed = new List<ADEChatMsg>();
+          seed.Add(new ADEChatMsg("user", "Audit src/agul/agul_kernel.aln"));
+          ADEChatMsg reply = new ADEChatMsg("assistant", "All 28 AGUL kernel ops passed.");
+          ADEToolCallStep tc = new ADEToolCallStep("tc-h1", "read", "Read file `src/agul/agul_kernel.aln`", "{\"path\":\"src/agul/agul_kernel.aln\"}");
+          tc.Status = "ok";
+          tc.Output = "28 ops";
+          reply.ToolCalls.Add(tc);
+          seed.Add(reply);
+          s1.SyncMessagesForSession(sid, seed);
+          // Attempt empty overwrite (regression guard):
+          s1.SyncMessagesForSession(sid, new List<ADEChatMsg>());
+
+          SessionStore s2 = new SessionStore(workspace, catalog.Active.Label, tmpCfg);
+          ADESessionItem reloaded = s2.FindById(sid);
+          if (reloaded == null || reloaded.Messages.Count != 2 || reloaded.Messages[1].ToolCalls.Count != 1)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-history: ADE reload failed count=" + (reloaded != null ? reloaded.Messages.Count : -1));
+            return 1;
+          }
+
+          // 3. Antigravity transcript.jsonl fixture parsing.
+          string agyFixture = Path.Combine(tmpCfg, "agy_transcript.jsonl");
+          File.WriteAllText(agyFixture,
+            "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"<USER_REQUEST>\\nCheck AGUL desktop status\\n</USER_REQUEST><ADDITIONAL_METADATA>ignored\"}\n" +
+            "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"raw tool noise\"}\n" +
+            "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"model\":\"gemini-test\",\"thinking\":\"Inspect kernel\",\"content\":\"Pure-Alien AGUL Desktop is active.\",\"tool_calls\":[{\"name\":\"read\",\"args\":{\"path\":\"Makefile\"}}]}\n",
+            new System.Text.UTF8Encoding(false));
+          List<ADEChatMsg> agyMsgs = SessionImporter.LoadTranscript(agyFixture, "antigravity", kernel, 40);
+          if (agyMsgs.Count != 2 || agyMsgs[0].Content != "Check AGUL desktop status" || agyMsgs[1].ToolCalls.Count != 1)
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-history: AGY fixture failed count=" + agyMsgs.Count);
+            return 1;
+          }
+
+          // 4. Codex rollout JSONL fixture parsing.
+          string codexFixture = Path.Combine(tmpCfg, "codex_rollout.jsonl");
+          File.WriteAllText(codexFixture,
+            "{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"cx-1\",\"cwd\":\".\"}}\n" +
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"developer\",\"content\":[{\"type\":\"input_text\",\"text\":\"sys prompt\"}]}}\n" +
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context><cwd>.</cwd></environment_context>\"}]}}\n" +
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Run vitals check\"}]}}\n" +
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Vitals scored 10.00 / 10 PASS.\"}]}}\n",
+            new System.Text.UTF8Encoding(false));
+          List<ADEChatMsg> cxMsgs = SessionImporter.LoadTranscript(codexFixture, "codex", kernel, 40);
+          if (cxMsgs.Count != 2 || cxMsgs[0].Content != "Run vitals check" || cxMsgs[1].Role != "assistant")
+          {
+            Console.Error.WriteLine("[FAIL] win-smoke-history: Codex fixture failed count=" + cxMsgs.Count);
+            return 1;
+          }
+
+          Console.WriteLine("[PASS] win-smoke-history: default_mode=act (--allow-write), ade_reload=2/2 (empty-wipe guarded), agy_parse=2, codex_parse=2");
           return 0;
         }
       }
@@ -297,6 +382,7 @@ namespace AlienHarnessADE
     [STAThread]
     public static int Main(string[] args)
     {
+      try { Console.InputEncoding = new System.Text.UTF8Encoding(false); } catch { }
       string workspace = ResolveWorkspaceRoot(FlagValue(args, "--workspace", ""));
       string kernelPath = FlagValue(args, "--kernel", "");
       string harnessPath = FlagValue(args, "--harness", "");
@@ -307,6 +393,7 @@ namespace AlienHarnessADE
       if (HasFlag(args, "--smoke-kernel")) return SmokeKernel(workspace, kernelPath);
       if (HasFlag(args, "--smoke-touch")) return SmokeTouch();
       if (HasFlag(args, "--smoke-schedule")) return SmokeSchedule(workspace, kernelPath);
+      if (HasFlag(args, "--smoke-history")) return SmokeHistory(workspace, kernelPath);
       if (HasFlag(args, "--smoke-rpc")) return SmokeRpc(workspace, kernelPath, harnessPath);
       if (HasFlag(args, "--smoke-multisession")) return SmokeMultiSession(workspace, kernelPath, harnessPath);
       if (HasFlag(args, "--verify-window")) return VerifyWindow(workspace, kernelPath, harnessPath, snapshotPath, leftTab, rightTab);

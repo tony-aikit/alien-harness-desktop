@@ -53,6 +53,8 @@ def format_tools_system_block(tools: list[dict[str, Any]], prefer_tools: bool) -
     guidance = (
         "Prefer calling the available tools (read, grep, find, bash, edit, write, recall_memory) "
         "to verify real workspace files, symbols, git state, and command outputs instead of guessing or only chatting. "
+        "IMPORTANT: For read, find, grep, edit, and write, ALWAYS pass workspace-RELATIVE paths using forward slashes "
+        "(e.g. '.', 'AGENTS.md', 'README.md', 'src/plugins'). NEVER pass an absolute Windows drive path like 'D:\\\\...'. "
         "Before emitting a tool call, write one brief sentence describing what the tool call will inspect or do and why. "
         "Only call tools directly needed for the user's request (never call edit, write, or spawn_subagent unless asked). "
         "As soon as <tool_response> gives you the needed facts, STOP calling tools and write your concise final answer.\n"
@@ -88,7 +90,76 @@ def allowed_tool_names(tools: Any) -> set[str]:
     return names
 
 
-def parse_single_tool_call(raw_body: str, allowed: set[str]) -> dict[str, Any] | None:
+FILE_PATH_TOOLS = {"read", "find", "grep", "edit", "write"}
+DOC_PATH_RE = re.compile(r'<doc\s+path="([^"]+)"')
+WS_LINE_RE = re.compile(r"(?:^|\n)\s*Workspace:\s*([^\r\n]+)", re.IGNORECASE)
+
+
+def extract_workspace_root(messages: list[dict[str, Any]], fallback: str = "") -> str:
+    """Detect active workspace root from harness system prompt (<doc path=...> or Workspace:)."""
+    for m in messages:
+        if m.get("role") != "system":
+            continue
+        txt = str(m.get("content") or "")
+        dm = DOC_PATH_RE.search(txt)
+        if dm:
+            raw = dm.group(1).strip().replace("\\", "/")
+            if "/" in raw:
+                return raw.rsplit("/", 1)[0].rstrip("/")
+        wm = WS_LINE_RE.search(txt)
+        if wm:
+            return wm.group(1).strip().strip('"').strip("'").replace("\\", "/").rstrip("/")
+    return fallback.strip().replace("\\", "/").rstrip("/") if fallback else ""
+
+
+def normalize_tool_path(raw_path: str, workspace_root: str) -> str:
+    """Convert absolute Windows/POSIX workspace paths to clean workspace-relative POSIX paths."""
+    p = (raw_path or "").strip()
+    if not p:
+        return "."
+    norm = p.replace("\\", "/")
+    while "//" in norm:
+        norm = norm.replace("//", "/")
+    if workspace_root:
+        ws = workspace_root.replace("\\", "/").rstrip("/")
+        ws_lo = ws.lower()
+        norm_lo = norm.rstrip("/").lower()
+        if norm_lo == ws_lo:
+            return "."
+        if norm_lo.startswith(ws_lo + "/"):
+            rel = norm[len(ws) + 1 :].lstrip("/")
+            return rel if rel else "."
+        # Also recover if model hallucinated a different drive/prefix containing the repo folder name.
+        repo_name = ws.rsplit("/", 1)[-1].lower()
+        if repo_name and (norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":")):
+            marker = "/" + repo_name + "/"
+            idx = norm_lo.find(marker)
+            if idx >= 0:
+                rel = norm[idx + len(marker) :].lstrip("/")
+                return rel if rel else "."
+            if norm_lo.endswith("/" + repo_name):
+                return "."
+    # Strip leading "./" for cleaner harness path lookup, keeping "." intact.
+    if norm.startswith("./") and len(norm) > 2:
+        norm = norm[2:]
+    return norm
+
+
+def normalize_tool_arguments(name: str, args: dict[str, Any], workspace_root: str) -> dict[str, Any]:
+    """Normalize file tool arguments so harness-rpc resolves workspace paths reliably on Windows."""
+    if name not in FILE_PATH_TOOLS or not isinstance(args, dict):
+        return args
+    out = dict(args)
+    if "path" not in out and isinstance(out.get("file_path"), str):
+        out["path"] = out.pop("file_path")
+    if isinstance(out.get("path"), str):
+        out["path"] = normalize_tool_path(out["path"], workspace_root)
+    return out
+
+
+def parse_single_tool_call(
+    raw_body: str, allowed: set[str], workspace_root: str = ""
+) -> dict[str, Any] | None:
     """Parse one <tool_call> JSON body into an OpenAI tool_call function object."""
     text = raw_body.strip()
     if text.startswith("```"):
@@ -118,11 +189,14 @@ def parse_single_tool_call(raw_body: str, allowed: set[str]) -> dict[str, Any] |
     if isinstance(args, str):
         try:
             parsed_args = json.loads(args)
+            if isinstance(parsed_args, dict):
+                parsed_args = normalize_tool_arguments(name, parsed_args, workspace_root)
             args_str = json.dumps(parsed_args, ensure_ascii=False)
         except Exception:
             args_str = args
     elif isinstance(args, dict):
-        args_str = json.dumps(args, ensure_ascii=False)
+        norm_args = normalize_tool_arguments(name, args, workspace_root)
+        args_str = json.dumps(norm_args, ensure_ascii=False)
     else:
         args_str = "{}"
     return {
@@ -132,14 +206,16 @@ def parse_single_tool_call(raw_body: str, allowed: set[str]) -> dict[str, Any] |
     }
 
 
-def extract_tool_calls(full_text: str, allowed: set[str]) -> tuple[str, list[dict[str, Any]]]:
+def extract_tool_calls(
+    full_text: str, allowed: set[str], workspace_root: str = ""
+) -> tuple[str, list[dict[str, Any]]]:
     """Split generated text into clean prose content and parsed OpenAI tool_calls."""
     calls: list[dict[str, Any]] = []
     parts: list[str] = []
     last = 0
     for m in TOOL_RE.finditer(full_text):
         parts.append(full_text[last : m.start()])
-        parsed = parse_single_tool_call(m.group(1), allowed)
+        parsed = parse_single_tool_call(m.group(1), allowed, workspace_root=workspace_root)
         if parsed is not None:
             calls.append(parsed)
         else:
@@ -348,6 +424,7 @@ def make_handler(
     backing_model: str,
     api_key: str,
     prefer_tools_default: bool,
+    default_workspace: str,
     metrics: dict[str, Any],
 ):
     class OpenAiHandler(BaseHTTPRequestHandler):
@@ -476,6 +553,7 @@ def make_handler(
             msgs = normalize_messages(req.get("messages", []))
             if not msgs:
                 msgs = [{"role": "user", "content": "Hello"}]
+            workspace_root = extract_workspace_root(msgs, default_workspace)
 
             ids = engine.encode_chat(msgs, tools=tools, prefer_tools=prefer_tools, enable_thinking=False)
             while len(ids) + max_tokens > engine.limit and len(msgs) > 1:
@@ -552,7 +630,7 @@ def make_handler(
                                     raw_call = buf[:end_idx]
                                     buf = buf[end_idx + len(TOOL_CLOSE) :]
                                     in_tool = False
-                                    tc = parse_single_tool_call(raw_call, allowed)
+                                    tc = parse_single_tool_call(raw_call, allowed, workspace_root=workspace_root)
                                     if tc is not None:
                                         tc_delta = {
                                             "index": tool_count,
@@ -570,7 +648,7 @@ def make_handler(
 
                     if buf:
                         if in_tool:
-                            tc = parse_single_tool_call(buf, allowed)
+                            tc = parse_single_tool_call(buf, allowed, workspace_root=workspace_root)
                             if tc is not None:
                                 tc_delta = {
                                     "index": tool_count,
@@ -618,7 +696,7 @@ def make_handler(
             dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             raw_text = "".join(chunks)
             if tools:
-                clean_text, parsed_calls = extract_tool_calls(raw_text, allowed)
+                clean_text, parsed_calls = extract_tool_calls(raw_text, allowed, workspace_root=workspace_root)
             else:
                 clean_text, parsed_calls = raw_text.strip(), []
             metrics["tool_calls"] += len(parsed_calls)
@@ -711,6 +789,11 @@ def main() -> None:
         action="store_true",
         help="Disable default tool-first system steering",
     )
+    ap.add_argument(
+        "--workspace",
+        default=os.environ.get("ALIEN_WORKSPACE", ""),
+        help="Optional fallback workspace root for normalizing absolute file tool paths",
+    )
     args = ap.parse_args()
 
     if args.host not in ("127.0.0.1", "localhost"):
@@ -740,7 +823,13 @@ def main() -> None:
     }
     prefer_tools_default = not args.no_prefer_tools
     handler_cls = make_handler(
-        engine, args.model_id, args.backing_model, args.api_key, prefer_tools_default, metrics
+        engine,
+        args.model_id,
+        args.backing_model,
+        args.api_key,
+        prefer_tools_default,
+        args.workspace,
+        metrics,
     )
     server = ThreadingHTTPServer((args.host, args.port), handler_cls)
     print(

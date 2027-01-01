@@ -17,28 +17,39 @@ namespace AlienHarnessADE
     public string Model;
     public string ParentSessionId;
     public string SessionMode;
+    public string Source;
+    public string OriginPath;
+    public bool HasLocalContinuation;
     public int MessageCount;
     public bool Archived;
     public long LastActiveEpoch;
     public List<ADEChatMsg> Messages;
-    public ADESessionItem() { Messages = new List<ADEChatMsg>(); }
+    public ADESessionItem()
+    {
+      Source = "ade";
+      OriginPath = "";
+      Messages = new List<ADEChatMsg>();
+    }
   }
 
   public sealed class SessionStore
   {
     public readonly List<ADESessionItem> Sessions;
     public string SelectedSessionId;
+    private readonly string _configRoot;
     private readonly string _filePath;
+    private readonly string _transcriptsDir;
     public event Action Changed;
 
     public SessionStore(string workspacePath, string defaultModel, string configRootOverride)
     {
       Sessions = new List<ADESessionItem>();
-      string root = string.IsNullOrEmpty(configRootOverride)
+      _configRoot = string.IsNullOrEmpty(configRootOverride)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "alien-harness-desktop")
         : configRootOverride;
-      try { Directory.CreateDirectory(root); } catch { }
-      _filePath = Path.Combine(root, "sessions_win.json");
+      _transcriptsDir = Path.Combine(_configRoot, "transcripts");
+      try { Directory.CreateDirectory(_configRoot); Directory.CreateDirectory(_transcriptsDir); } catch { }
+      _filePath = Path.Combine(_configRoot, "sessions_win.json");
       Load();
       if (Sessions.Count == 0)
       {
@@ -73,6 +84,8 @@ namespace AlienHarnessADE
       s.Model = model ?? "alien-candle/muse-ember-1.1";
       s.ParentSessionId = parentId ?? "";
       s.SessionMode = mode ?? "new-session";
+      s.Source = "ade";
+      s.OriginPath = LocalTranscriptPath(s.Id);
       s.LastActiveEpoch = NowEpoch();
       Sessions.Insert(0, s);
       SelectedSessionId = s.Id;
@@ -92,6 +105,8 @@ namespace AlienHarnessADE
       forked.Model = src.Model;
       forked.ParentSessionId = src.Id;
       forked.SessionMode = "fork-from-thread";
+      forked.Source = "ade";
+      forked.OriginPath = LocalTranscriptPath(forked.Id);
       forked.LastActiveEpoch = NowEpoch();
       for (int i = 0; i < src.Messages.Count; i++)
       {
@@ -112,6 +127,7 @@ namespace AlienHarnessADE
         forked.Messages.Add(copy);
       }
       forked.MessageCount = forked.Messages.Count;
+      if (forked.Messages.Count > 0) SessionImporter.SaveAdeTranscript(forked.OriginPath, forked.Messages);
       Sessions.Insert(0, forked);
       SelectedSessionId = forked.Id;
       Save();
@@ -135,12 +151,77 @@ namespace AlienHarnessADE
     public void SyncMessagesForSession(string sessionId, List<ADEChatMsg> msgs)
     {
       ADESessionItem item = FindById(sessionId);
-      if (item == null) return;
+      if (item == null || msgs == null) return;
+      // Never wipe saved or on-disk transcript history with an unhydrated empty client buffer.
+      if (msgs.Count == 0 && (item.Messages.Count > 0 || (!string.IsNullOrEmpty(item.OriginPath) && File.Exists(item.OriginPath))))
+      {
+        return;
+      }
+      if (msgs.Count == 0) return;
       item.Messages.Clear();
       for (int i = 0; i < msgs.Count; i++) item.Messages.Add(msgs[i]);
       item.MessageCount = item.Messages.Count;
       item.LastActiveEpoch = NowEpoch();
+      item.HasLocalContinuation = true;
+      string localPath = LocalTranscriptPath(item.Id);
+      if (item.Source == "ade") item.OriginPath = localPath;
+      SessionImporter.SaveAdeTranscript(localPath, item.Messages);
       Save();
+    }
+
+    public bool EnsureMessagesLoaded(ADESessionItem item, AgulDesktopKernel kernel, int maxMessages)
+    {
+      if (item == null) return false;
+      if (item.Messages.Count > 0) return true;
+      string localPath = LocalTranscriptPath(item.Id);
+      List<ADEChatMsg> loaded = null;
+      if (File.Exists(localPath))
+      {
+        loaded = SessionImporter.LoadTranscript(localPath, "ade", kernel, maxMessages);
+      }
+      if ((loaded == null || loaded.Count == 0) && !string.IsNullOrEmpty(item.OriginPath) && File.Exists(item.OriginPath))
+      {
+        loaded = SessionImporter.LoadTranscript(item.OriginPath, item.Source, kernel, maxMessages);
+      }
+      if (loaded != null && loaded.Count > 0)
+      {
+        item.Messages.Clear();
+        for (int i = 0; i < loaded.Count; i++) item.Messages.Add(loaded[i]);
+        item.MessageCount = item.Messages.Count;
+        return true;
+      }
+      return false;
+    }
+
+    public int ImportExternalSessions(string workspacePath, int maxPerSource)
+    {
+      List<ADESessionItem> scanned = SessionImporter.ScanAll(workspacePath, _configRoot, maxPerSource);
+      HashSet<string> existingIds = new HashSet<string>(StringComparer.Ordinal);
+      HashSet<string> existingPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      for (int i = 0; i < Sessions.Count; i++)
+      {
+        existingIds.Add(Sessions[i].Id);
+        if (!string.IsNullOrEmpty(Sessions[i].OriginPath)) existingPaths.Add(Sessions[i].OriginPath);
+      }
+      int added = 0;
+      for (int i = 0; i < scanned.Count; i++)
+      {
+        ADESessionItem s = scanned[i];
+        if (existingIds.Contains(s.Id)) continue;
+        if (!string.IsNullOrEmpty(s.OriginPath) && existingPaths.Contains(s.OriginPath)) continue;
+        Sessions.Add(s);
+        existingIds.Add(s.Id);
+        if (!string.IsNullOrEmpty(s.OriginPath)) existingPaths.Add(s.OriginPath);
+        added++;
+      }
+      if (added > 0) Notify();
+      return added;
+    }
+
+    public string LocalTranscriptPath(string sessionId)
+    {
+      string safe = (sessionId ?? "session").Replace('\\', '_').Replace('/', '_').Replace(':', '_');
+      return Path.Combine(_transcriptsDir, safe + ".jsonl");
     }
 
     public void SelectSession(string id)
@@ -158,6 +239,7 @@ namespace AlienHarnessADE
         for (int i = 0; i < Sessions.Count; i++)
         {
           ADESessionItem s = Sessions[i];
+          if (s.Source != "ade" && !s.HasLocalContinuation) continue;
           Dictionary<string, object> d = new Dictionary<string, object>();
           d["id"] = s.Id;
           d["title"] = s.Title;
@@ -165,6 +247,9 @@ namespace AlienHarnessADE
           d["model"] = s.Model;
           d["parentSessionId"] = s.ParentSessionId;
           d["sessionMode"] = s.SessionMode;
+          d["source"] = s.Source;
+          d["originPath"] = s.OriginPath;
+          d["hasLocalContinuation"] = s.HasLocalContinuation;
           d["messageCount"] = s.MessageCount;
           d["archived"] = s.Archived;
           d["lastActiveEpoch"] = s.LastActiveEpoch;
@@ -222,6 +307,9 @@ namespace AlienHarnessADE
           s.Model = JsonLite.GetStr(d, "model", "alien-candle/muse-ember-1.1");
           s.ParentSessionId = JsonLite.GetStr(d, "parentSessionId", "");
           s.SessionMode = JsonLite.GetStr(d, "sessionMode", "current-thread");
+          s.Source = JsonLite.GetStr(d, "source", "ade");
+          s.OriginPath = JsonLite.GetStr(d, "originPath", LocalTranscriptPath(s.Id));
+          s.HasLocalContinuation = JsonLite.GetBool(d, "hasLocalContinuation", false);
           s.MessageCount = JsonLite.GetInt(d, "messageCount", 0);
           s.Archived = JsonLite.GetBool(d, "archived", false);
           s.LastActiveEpoch = JsonLite.GetInt(d, "lastActiveEpoch", 0);
@@ -256,7 +344,17 @@ namespace AlienHarnessADE
               }
               s.Messages.Add(m);
             }
-            s.MessageCount = s.Messages.Count;
+            if (s.Messages.Count > 0) s.MessageCount = s.Messages.Count;
+          }
+          if (s.Messages.Count == 0)
+          {
+            string localTp = LocalTranscriptPath(s.Id);
+            if (File.Exists(localTp))
+            {
+              List<ADEChatMsg> diskMsgs = SessionImporter.LoadTranscript(localTp, "ade", null, 80);
+              for (int k = 0; k < diskMsgs.Count; k++) s.Messages.Add(diskMsgs[k]);
+              if (s.Messages.Count > 0) s.MessageCount = s.Messages.Count;
+            }
           }
           Sessions.Add(s);
         }
@@ -287,11 +385,13 @@ namespace AlienHarnessADE
   {
     public readonly List<ADEProviderPreset> Presets;
     public ADEProviderPreset Active;
+    public string DefaultMode;
     public string Disclosure;
 
     public ModelCatalogStore(string workspacePath)
     {
       Presets = new List<ADEProviderPreset>();
+      DefaultMode = "act";
       Disclosure = "";
       AddPreset("alien-candle", "muse-ember-1.1", "http://127.0.0.1:18461/v1", "openai", "ALIEN_CANDLE_API_KEY");
       AddPreset("deepseek", "deepseek-flash", "https://api.deepseek.com", "openai", "DEEPSEEK_API_KEY");
@@ -331,6 +431,8 @@ namespace AlienHarnessADE
         if (!string.IsNullOrEmpty(d)) Active.ApiDialect = d;
         string k = JsonLite.GetStr(obj, "apiKeyEnv", "");
         if (!string.IsNullOrEmpty(k)) Active.ApiKeyEnv = k;
+        string md = JsonLite.GetStr(obj, "mode", "");
+        if (md == "plan" || md == "act" || md == "architect" || md == "review") DefaultMode = md;
       }
       catch { }
     }
